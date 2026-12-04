@@ -1,0 +1,286 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["flask"]
+# ///
+"""Minimal browse server for ./taxonomy.
+
+Empty .md files are encyclopedia article stubs: on first access the article is
+generated with deepseek-v4.1 via OpenRouter and written to disk (cached).
+
+Run directly (uv resolves flask automatically, no venv needed):
+
+    export OPENROUTER_API_KEY=...
+    ./serve                     # http://127.0.0.1:5000
+"""
+import html
+import json
+import os
+import re
+import sys
+import threading
+import urllib.parse
+import urllib.request
+
+from flask import Flask, Response, abort, redirect, request
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "taxonomy")
+API = "https://openrouter.ai/api/v1/chat/completions"
+MODEL = os.environ.get("OPENROUTER_MODEL", "deepseek/deepseek-v4.1-flash")
+PORT = int(os.environ.get("PORT", "5000"))
+
+app = Flask(__name__)
+_locks = {}
+_locks_guard = threading.Lock()
+
+
+# ---------------------------------------------------------------- generation
+SYSTEM = (
+    "You are an encyclopedia author. Write clean, factual, neutral prose in Markdown. "
+    "Start with a single '# Title' line. Use short paragraphs and section headings (##). "
+    "Do not add a preamble or closing remarks."
+)
+
+
+def build_prompt(path, title):
+    sections = [p for p in path.split("/")[:-1] if p]
+    crumbs = " > ".join(s.replace("_", " ") for s in sections) or "(root)"
+    return (
+        f"Write an encyclopedia article titled \"{title}\".\n"
+        f"It belongs to this taxonomy branch: {crumbs}.\n"
+        "Keep it focused on the specific topic, roughly 400-700 words. "
+        "Link related concepts in plain text (no links, no citations)."
+    )
+
+
+def generate_stream(path, title, host_url):
+    """Yield the article text chunk by chunk as OpenRouter streams it."""
+    key = os.environ.get("OPENROUTER_API_KEY")
+    if not key:
+        raise RuntimeError("OPENROUTER_API_KEY is not set")
+    body = json.dumps(
+        {
+            "model": MODEL,
+            "messages": [
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": build_prompt(path, title)},
+            ],
+            "temperature": 0.7,
+            "stream": True,
+        }
+    ).encode()
+    req = urllib.request.Request(
+        API,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+            "HTTP-Referer": host_url,
+            "X-Title": "taxonomy",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=600) as r:
+        for raw in r:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[len("data:"):].strip()
+            if payload == "[DONE]":
+                break
+            try:
+                data = json.loads(payload)
+            except ValueError:
+                continue
+            for choice in data.get("choices") or []:
+                piece = (choice.get("delta") or {}).get("content")
+                if piece:
+                    yield piece
+
+
+def ensure_file_stream(abspath, relpath, host_url):
+    """Generate the article for relpath on first access, yielding text as it streams.
+
+    The full text is buffered here (not in the browser) so the file is only written
+    once complete; concurrent viewers of the same article share the work.
+    """
+    with _locks_guard:
+        lock = _locks.setdefault(abspath, threading.Lock())
+    with lock:
+        if os.path.getsize(abspath) > 0:
+            with open(abspath, encoding="utf-8") as f:
+                yield f.read()
+            return
+        title = os.path.splitext(os.path.basename(abspath))[0]
+        chunks = []
+        for piece in generate_stream(relpath, title, host_url):
+            chunks.append(piece)
+            yield piece
+        text = "".join(chunks).strip() + "\n"
+        if not text.strip():
+            raise RuntimeError("empty response from model")
+        tmp = abspath + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, abspath)
+
+
+# --------------------------------------------------------------------- views
+CSS = """
+body{max-width:46rem;margin:3rem auto;padding:0 1.25rem;
+  font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
+  color:#222;background:#fdfdfc}
+a{color:#0645ad;text-decoration:none}a:hover{text-decoration:underline}
+h1{font-size:1.35rem;font-weight:600;margin:0 0 1.5rem;letter-spacing:-.01em}
+h2{font-size:1.05rem;margin:2rem 0 .5rem}
+ul{list-style:none;padding:0;margin:0}
+li{padding:.15rem 0}
+li.dir a:before{content:"\\1F4C1\\00a0";opacity:.55}
+li.file a{color:#333}
+.crumb{font-size:.85rem;color:#888;margin-bottom:.5rem}
+.crumb a{color:#888}
+.empty{color:#999;font-style:italic}
+pre{white-space:pre-wrap;word-wrap:break-word;margin:0}
+"""
+
+
+def page(title, body, crumb="", close=True):
+    tail = "</body></html>" if close else ""
+    return f"""<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(title)}</title><style>{CSS}</style></head>
+<body>{crumb}<h1>{html.escape(title)}</h1>{body}{tail}"""
+
+
+def crumbs(parts):
+    if not parts:
+        return ""
+    out = ['<a href="/">taxonomy</a>']
+    for i, p in enumerate(parts):
+        out.append(f'<a href="/{"".join(html.escape(x) + "/" for x in parts[: i + 1])}">'
+                   f"{html.escape(pretty_dir(p))}</a>")
+    return f'<div class="crumb">{" / ".join(out)}</div>'
+
+
+def safe_join(rel):
+    """Resolve a relative URL path inside ROOT, or None."""
+    rel = rel.strip("/")
+    abspath = os.path.realpath(os.path.join(ROOT, rel))
+    if abspath != ROOT and not abspath.startswith(ROOT + os.sep):
+        return None
+    return abspath
+
+
+def humanize(name):
+    return name.replace("_", " ").replace(".md", "")
+
+
+MINOR_WORDS = {
+    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into",
+    "nor", "of", "on", "onto", "or", "over", "per", "the", "to", "up",
+    "via", "vs", "with", "within", "without",
+}
+
+
+def pretty_dir(name):
+    """Display name for a folder: underscores spaced out, title cased.
+
+    Short filler words (and, of, the, ...) stay lowercase unless they are the
+    first or last word.
+    """
+    words = humanize(name).split()
+    last = len(words) - 1
+    out = []
+    for i, w in enumerate(words):
+        lower = w.lower()
+        if i not in (0, last) and lower in MINOR_WORDS:
+            out.append(lower)
+        else:
+            out.append(w[:1].upper() + w[1:])
+    return " ".join(out)
+
+
+@app.route("/", defaults={"rel": ""})
+@app.route("/<path:rel>")
+def browse(rel):
+    rel = rel.rstrip("/")
+    abspath = safe_join(rel)
+    if abspath is None:
+        abort(404)
+    if not os.path.exists(abspath):
+        abort(404)
+    parts = [p for p in rel.split("/") if p]
+
+    if os.path.isdir(abspath):
+        if rel and not request.path.endswith("/"):
+            return redirect(request.path + "/", code=302)
+        dirs = sorted(
+            (d for d in os.listdir(abspath)
+             if os.path.isdir(os.path.join(abspath, d)) and not d.startswith(".")),
+            key=str.lower,
+        )
+        files = sorted(
+            (f for f in os.listdir(abspath)
+             if os.path.isfile(os.path.join(abspath, f)) and f.endswith(".md")),
+            key=str.lower,
+        )
+        base = "/" + "/".join(parts) + "/" if parts else "/"
+        items = [
+            f'<li class="dir"><a href="{base}{html.escape(urllib.parse.quote(d))}/">'
+            f"{html.escape(pretty_dir(d))}</a></li>"
+            for d in dirs
+        ]
+        items += [
+            f'<li class="file"><a href="{base}{html.escape(urllib.parse.quote(f))}">'
+            f"{html.escape(humanize(f))}</a></li>"
+            for f in files
+        ]
+        if not items:
+            items = ['<li class="empty">nothing here</li>']
+        title = pretty_dir(parts[-1]) if parts else "taxonomy"
+        sub = f"{len(dirs)} folders, {len(files)} articles"
+        body = f'<ul>{"".join(items)}</ul><p class="empty">{sub}</p>'
+        return page(title, body, crumbs(parts))
+
+    if not rel.endswith(".md"):
+        abort(404)
+
+    if request.args.get("raw"):
+        with open(abspath, encoding="utf-8") as f:
+            return Response(f.read(), mimetype="text/markdown; charset=utf-8")
+    return stream_article(abspath, rel)
+
+
+def stream_article(abspath, rel):
+    """Render an article, streaming generated text into the page as it arrives."""
+    parts = [p for p in rel.split("/") if p]
+    title = os.path.basename(rel)[: -len(".md")]
+    raw_href = html.escape(urllib.parse.quote(request.path) + "?raw=1")
+    host_url = request.host_url  # must be read inside the request context
+    head = page(title, "", crumbs(parts[:-1]), close=False) + '<pre id="article">'
+
+    def body():
+        yield head
+        try:
+            for piece in ensure_file_stream(abspath, rel, host_url):
+                yield html.escape(piece)
+        except Exception as e:  # surface the failure instead of a truncated page
+            yield html.escape(f"\n\n[generation failed: {type(e).__name__}: {e}]")
+        yield f'</pre><p class="empty"><a href="{raw_href}">raw</a></p></body></html>'
+
+    return Response(
+        body(),
+        mimetype="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+def main():
+    if not os.path.isdir(ROOT):
+        sys.exit(f"missing taxonomy directory: {ROOT}")
+    app.run(host="127.0.0.1", port=PORT, debug=False, threaded=True)
+
+
+if __name__ == "__main__":
+    main()
