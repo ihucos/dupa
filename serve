@@ -44,13 +44,17 @@ SYSTEM = (
 
 
 CATEGORY_SYSTEM = (
-    "You are designing a taxonomy. Output strictly a JSON object, no prose, "
-    "no fences."
+    "You are designing a taxonomy. Folder names are shown to humans exactly as "
+    "you write them, so they must read like plain English (e.g. \"Quantum "
+    "Mechanics\", not \"quantum_mechanics\" or \"quantum-mechanics\"). Output "
+    "strictly a JSON object, no prose, no fences."
 )
 
 TITLES_SYSTEM = (
-    "You generate encyclopedia article titles. Output strictly a JSON object, "
-    "no prose, no fences."
+    "You generate encyclopedia article titles. Titles are shown to humans "
+    "exactly as you write them and are used verbatim as filenames, so they must "
+    "read like plain English (e.g. \"Mercury (Planet)\", not "
+    "\"mercury_planet\"). Output strictly a JSON object, no prose, no fences."
 )
 
 
@@ -91,15 +95,19 @@ def _chat_json(system, user, temperature, host_url):
 
 def build_category_prompt(path, count):
     sections = [p for p in path.split("/") if p]
-    crumbs = " > ".join(s.replace("_", " ") for s in sections) or "(root)"
+    crumbs = " > ".join(sections) or "(root)"
     return (
         f"The taxonomy node \"{crumbs}\" currently has no subtopics. "
         f"Propose {count} subtopics (sub-categories) that cleanly partition it, "
         "ordered from most to least fundamental.\n"
-        "Return JSON: {\"categories\": [{\"name\": snake_case, "
+        "Return JSON: {\"categories\": [{\"name\": Title Case, "
         "\"description\": one short sentence}]}.\n"
-        "Names: lowercase ASCII, underscores instead of spaces, no slashes, "
-        "specific to the node (not the node's own name repeated)."
+        "Names are used verbatim as folder names, so they must read like plain "
+        "English: Title Case words separated by single spaces, e.g. "
+        "\"Quantum Mechanics\", \"History of Mathematics\". Keep short words "
+        "(and, of, the, in, for) lowercase unless first. No hyphens, "
+        "underscores, dots, slashes or other punctuation; 1-4 words; specific "
+        "to the node (not the node's own name repeated)."
     )
 
 
@@ -109,18 +117,20 @@ def generate_categories(path, count, host_url):
         CATEGORY_SYSTEM, build_category_prompt(path, count), 0.6, host_url
     )
     names = [c.get("name", "") for c in (data.get("categories") or [])]
-    return [n for n in (slug_dir(n) for n in names) if n]
+    return [n for n in (slug_dir(n) for n in names) if n][:count]
 
 
 def build_titles_prompt(path, count):
     sections = [p for p in path.split("/") if p]
-    crumbs = " > ".join(s.replace("_", " ") for s in sections) or "(root)"
+    crumbs = " > ".join(sections) or "(root)"
     return (
         f"The taxonomy node \"{crumbs}\" has no articles yet. "
         f"Produce {count} encyclopedia article titles about topics that belong in "
         "this exact node and its parent context.\n"
-        "Rules: natural Title Case names with spaces (never snake_case), no slashes, "
-        "no file extensions; concrete and specific; disambiguate ambiguous names in "
+        "Rules: each title is used verbatim as a filename, so it must read well as "
+        "plain text: Title Case with spaces between words, 1-8 words, no "
+        "snake_case/kebab-case, no slashes, dots, colons, question marks or file "
+        "extensions; concrete and specific; disambiguate ambiguous names in "
         "parentheses like \"Mercury (Planet)\"; do not repeat the node's own name; "
         "no duplicates.\n"
         "Return JSON: {\"titles\": [\"Title One\", \"Title Two\", ...]}."
@@ -132,11 +142,20 @@ _TITLE_SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .,'()\-&!+]*$")
 
 
 def clean_title(t):
-    """Sanitise a model-proposed article title into a safe filename stem."""
+    """Sanitise a model-proposed article title into a safe, tidy filename stem."""
     t = t.replace("/", " and ").replace("\\", " ")
     t = _TITLE_BAD.sub("", t).strip().rstrip(".")
     t = re.sub(r"\s+", " ", t)
-    return t if _TITLE_SAFE.match(t) else ""
+    if not _TITLE_SAFE.match(t):
+        return ""
+    # Filenames are shown raw, so keep titles presentable: Title Case, no
+    # trailing spaces, no doubled punctuation.
+    t = re.sub(r"\s*([,:;])\s*", r"\1 ", t).strip()
+    t = re.sub(r"\s+([)\-])", r"\1", t)
+    t = re.sub(r"([(\-])\s+", r"\1", t)
+    if t != t.upper() and t != t.lower():
+        t = " ".join(w[:1].upper() + w[1:] for w in t.split(" "))
+    return t
 
 
 def generate_titles(path, count, host_url):
@@ -154,18 +173,39 @@ def generate_titles(path, count, host_url):
     return out
 
 
-_DIR_BAD = re.compile(r"[^a-z0-9_]+")
+_DIR_BAD = re.compile(r"[^A-Za-z0-9 ]+")
+
+_MINOR_WORDS = {
+    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into",
+    "nor", "of", "on", "onto", "or", "over", "per", "the", "to", "up",
+    "via", "vs", "with", "within", "without",
+}
 
 
 def slug_dir(name):
-    """Normalise a model-proposed category name into a safe folder name."""
-    name = name.strip().lower().replace(" ", "_").replace("-", "_")
-    name = _DIR_BAD.sub("", name).strip("_")
-    return re.sub(r"_+", "_", name)
+    """Normalise a model-proposed category name into a plain folder name.
+
+    Folder names are shown raw, so they should read like normal English: words
+    separated by spaces, Title Case, minor words lowercase.
+    """
+    name = name.replace("_", " ").replace("-", " ")
+    name = _DIR_BAD.sub(" ", name)
+    words = name.split()
+    last = len(words) - 1
+    out = []
+    for i, w in enumerate(words):
+        lw = w.lower()
+        if 0 < i < last and lw in _MINOR_WORDS:
+            out.append(lw)
+        else:
+            out.append(w[:1].upper() + w[1:].lower() if w.isupper() or w.islower() else w)
+    return " ".join(out)
 
 
 MAX_CATEGORIES = int(os.environ.get("MAX_CATEGORIES", "12"))
 MAX_ARTICLES = int(os.environ.get("MAX_ARTICLES", "10"))
+# Depth of the deepest folder that may still grow subcategories (root = 0).
+MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "5"))
 
 
 def ensure_children(abspath, relpath, host_url):
@@ -173,6 +213,8 @@ def ensure_children(abspath, relpath, host_url):
 
     Writes folders (categories) and empty .md files (article stubs, filled lazily
     on click) so the node is no longer empty; the result is cached on disk.
+    Subcategories stop being created at MAX_DEPTH; deeper nodes only get
+    articles, so the taxonomy terminates.
     """
     with _locks_guard:
         lock = _locks.setdefault(abspath + "#dir", threading.Lock())
@@ -180,8 +222,10 @@ def ensure_children(abspath, relpath, host_url):
         # Re-check under the lock: another request may have filled it already.
         if any_true_child(abspath):
             return
-        for name in generate_categories(relpath, MAX_CATEGORIES, host_url):
-            os.makedirs(os.path.join(abspath, name), exist_ok=True)
+        depth = len([p for p in relpath.split("/") if p])
+        if depth < MAX_DEPTH:
+            for name in generate_categories(relpath, MAX_CATEGORIES, host_url):
+                os.makedirs(os.path.join(abspath, name), exist_ok=True)
         for title in generate_titles(relpath, MAX_ARTICLES, host_url):
             path = os.path.join(abspath, title + ".md")
             if len(os.path.basename(path).encode()) > 255 or os.path.exists(path):
@@ -202,10 +246,13 @@ def any_true_child(abspath):
 
 def build_prompt(path, title):
     sections = [p for p in path.split("/")[:-1] if p]
-    crumbs = " > ".join(s.replace("_", " ") for s in sections) or "(root)"
+    crumbs = " > ".join(sections) or "(root)"
     return (
         f"Write an encyclopedia article titled \"{title}\".\n"
         f"It belongs to this taxonomy branch: {crumbs}.\n"
+        # The title is already a plain-English name; use it as the heading
+        # verbatim rather than re-casing or reformatting it.
+        "Use the title exactly as given for the opening '# ' heading.\n"
         "Keep it focused on the specific topic, roughly 400-700 words. "
         "Link related concepts in plain text (no links, no citations)."
     )
@@ -333,7 +380,7 @@ def crumbs(parts):
     out = ['<a href="/">taxonomy</a>']
     for i, p in enumerate(parts):
         out.append(f'<a href="/{"".join(html.escape(x) + "/" for x in parts[: i + 1])}">'
-                   f"{html.escape(pretty_dir(p))}</a>")
+                   f"{html.escape(p)}</a>")
     return f'<div class="crumb">{" / ".join(out)}</div>'
 
 
@@ -344,35 +391,6 @@ def safe_join(rel):
     if abspath != ROOT and not abspath.startswith(ROOT + os.sep):
         return None
     return abspath
-
-
-def humanize(name):
-    return name.replace("_", " ").replace(".md", "")
-
-
-MINOR_WORDS = {
-    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into",
-    "nor", "of", "on", "onto", "or", "over", "per", "the", "to", "up",
-    "via", "vs", "with", "within", "without",
-}
-
-
-def pretty_dir(name):
-    """Display name for a folder: underscores spaced out, title cased.
-
-    Short filler words (and, of, the, ...) stay lowercase unless they are the
-    first or last word.
-    """
-    words = humanize(name).split()
-    last = len(words) - 1
-    out = []
-    for i, w in enumerate(words):
-        lower = w.lower()
-        if i not in (0, last) and lower in MINOR_WORDS:
-            out.append(lower)
-        else:
-            out.append(w[:1].upper() + w[1:])
-    return " ".join(out)
 
 
 def list_children(abspath):
@@ -411,19 +429,21 @@ def api_tree():
     base = "/" + (rel + "/" if rel else "")
     out = []
     for d in dirs:
+        # ids are URL-encoded (names contain spaces) and decode the same way
+        # the /<path:rel> route does.
         out.append({
-            "id": (rel + "/" + d) if rel else d,
-            "text": pretty_dir(d),
+            "id": urllib.parse.quote((rel + "/" + d) if rel else d, safe="/"),
+            "text": d,
             "type": "default",
             "children": True,  # lazily fetched
         })
     for f in files:
         out.append({
-            "id": (rel + "/" + f) if rel else f,
-            "text": humanize(f),
+            "id": urllib.parse.quote((rel + "/" + f) if rel else f, safe="/"),
+            "text": f,
             "type": "file",
             "icon": "jstree-file",
-            "a_attr": {"href": base + urllib.parse.quote(f)},
+            "a_attr": {"href": urllib.parse.quote(base + f, safe="/")},
         })
     return app.response_class(json.dumps(out), mimetype="application/json")
 
@@ -513,7 +533,9 @@ $(function(){
   $('#tree').jstree({
     core: {
       data: function (node, cb) {
-        var path = node.id === '#' ? '' : node.id;
+        // ids are URL-encoded (folder names contain spaces); jQuery re-encodes
+        // query params, so decode first.
+        var path = node.id === '#' ? '' : decodeURIComponent(node.id);
         $.getJSON('/api/tree', {path: path}, function (data) { cb(data); });
       },
       check_callback: true
