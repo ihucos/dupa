@@ -42,6 +42,160 @@ SYSTEM = (
 )
 
 
+CATEGORY_SYSTEM = (
+    "You are designing a taxonomy. Output strictly a JSON object, no prose, no fences."
+)
+
+TITLES_SYSTEM = (
+    "You generate encyclopedia article titles. "
+    "Output strictly a JSON object, no prose, no fences."
+)
+
+
+def _chat_json(system, user, temperature, host_url):
+    """One non-streaming JSON-mode completion; returns the parsed object."""
+    key = os.environ.get("OPENROUTER_API_KEY")
+    if not key:
+        raise RuntimeError("OPENROUTER_API_KEY is not set")
+    body = json.dumps(
+        {
+            "model": MODEL,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": temperature,
+            "response_format": {"type": "json_object"},
+            "reasoning": {"enabled": False},
+            "provider": {"sort": "throughput"},
+        }
+    ).encode()
+    req = urllib.request.Request(
+        API,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": host_url,
+            "X-Title": "taxonomy",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=600) as r:
+        data = json.load(r)
+    text = data["choices"][0]["message"]["content"]
+    text = re.sub(r"^```(json)?|```$", "", text.strip(), flags=re.M).strip()
+    return json.loads(text)
+
+
+def build_category_prompt(path, count):
+    sections = [p for p in path.split("/") if p]
+    crumbs = " > ".join(s.replace("_", " ") for s in sections) or "(root)"
+    return (
+        f"The taxonomy node \"{crumbs}\" currently has no subtopics. "
+        f"Propose {count} subtopics (sub-categories) that cleanly partition it, "
+        "ordered from most to least fundamental.\n"
+        "Return JSON: {\"categories\": [{\"name\": snake_case, \"description\": one short sentence}]}.\n"
+        "Names: lowercase ASCII, underscores instead of spaces, no slashes, "
+        "specific to the node (not the node's own name repeated)."
+    )
+
+
+def generate_categories(path, count, host_url):
+    """Ask the model for subcategory folder names for an empty node."""
+    data = _chat_json(CATEGORY_SYSTEM, build_category_prompt(path, count), 0.6, host_url)
+    names = [c.get("name", "") for c in (data.get("categories") or [])]
+    return [n for n in (slug_dir(n) for n in names) if n]
+
+
+def build_titles_prompt(path, count):
+    sections = [p for p in path.split("/") if p]
+    crumbs = " > ".join(s.replace("_", " ") for s in sections) or "(root)"
+    return (
+        f"The taxonomy node \"{crumbs}\" has no articles yet. "
+        f"Produce {count} encyclopedia article titles about topics that belong in "
+        "this exact node and its parent context.\n"
+        "Rules: natural Title Case names with spaces (never snake_case), no slashes, "
+        "no file extensions; concrete and specific; disambiguate ambiguous names in "
+        "parentheses like \"Mercury (Planet)\"; do not repeat the node's own name; "
+        "no duplicates.\n"
+        "Return JSON: {\"titles\": [\"Title One\", \"Title Two\", ...]}."
+    )
+
+
+_TITLE_BAD = re.compile(r'[/\\\\:*?"<>|\x00-\x1f]')
+_TITLE_SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .,'()\-&!+]*$")
+
+
+def clean_title(t):
+    """Sanitise a model-proposed article title into a safe filename stem."""
+    t = t.replace("/", " and ").replace("\\", " ")
+    t = _TITLE_BAD.sub("", t).strip().rstrip(".")
+    t = re.sub(r"\s+", " ", t)
+    return t if _TITLE_SAFE.match(t) else ""
+
+
+def generate_titles(path, count, host_url):
+    """Ask the model for article titles (filenames) for an empty node."""
+    data = _chat_json(TITLES_SYSTEM, build_titles_prompt(path, count), 0.8, host_url)
+    raw = data.get("titles") or []
+    out, seen = [], set()
+    for t in raw:
+        if not isinstance(t, str):
+            continue
+        t = clean_title(t)
+        if t and t.lower() not in seen:
+            seen.add(t.lower())
+            out.append(t)
+    return out
+
+
+
+_DIR_BAD = re.compile(r"[^a-z0-9_]+")
+
+
+def slug_dir(name):
+    """Normalise a model-proposed category name into a safe folder name."""
+    name = name.strip().lower().replace(" ", "_").replace("-", "_")
+    name = _DIR_BAD.sub("", name).strip("_")
+    return re.sub(r"_+", "_", name)
+
+
+MAX_CATEGORIES = int(os.environ.get("MAX_CATEGORIES", "12"))
+MAX_ARTICLES = int(os.environ.get("MAX_ARTICLES", "10"))
+
+
+def ensure_children(abspath, relpath, host_url):
+    """Populate an empty directory with generated subcategories and article stubs.
+
+    Writes folders (categories) and empty .md files (article stubs, filled lazily
+    on click) so the node is no longer empty; the result is cached on disk.
+    """
+    with _locks_guard:
+        lock = _locks.setdefault(abspath + "#dir", threading.Lock())
+    with lock:
+        # Re-check under the lock: another request may have filled it already.
+        if any_true_child(abspath):
+            return
+        for name in generate_categories(relpath, MAX_CATEGORIES, host_url):
+            os.makedirs(os.path.join(abspath, name), exist_ok=True)
+        for title in generate_titles(relpath, MAX_ARTICLES, host_url):
+            path = os.path.join(abspath, title + ".md")
+            if len(os.path.basename(path).encode()) > 255 or os.path.exists(path):
+                continue
+            open(path, "w", encoding="utf-8").close()
+
+
+def any_true_child(abspath):
+    """True if the dir already has a subfolder or article (ignores tmp files)."""
+    for entry in os.listdir(abspath):
+        if entry.startswith("."):
+            continue
+        full = os.path.join(abspath, entry)
+        if os.path.isdir(full) or entry.endswith(".md"):
+            return True
+    return False
+
+
 def build_prompt(path, title):
     sections = [p for p in path.split("/")[:-1] if p]
     crumbs = " > ".join(s.replace("_", " ") for s in sections) or "(root)"
@@ -237,6 +391,16 @@ def browse(rel):
     if os.path.isdir(abspath):
         if rel and not request.path.endswith("/"):
             return redirect(request.path + "/", code=302)
+        # Lazy-load: an empty node grows subcategories on first visit, like
+        # article stubs. Generated folders are cached on disk afterwards.
+        if not any_true_child(abspath):
+            try:
+                ensure_children(abspath, rel, request.host_url)
+            except Exception as e:
+                body = (f'<p class="empty">could not grow categories: '
+                        f"{html.escape(type(e).__name__)}: {html.escape(str(e))}</p>")
+                title = pretty_dir(parts[-1]) if parts else "taxonomy"
+                return page(title, body, crumbs(parts))
         dirs = sorted(
             (d for d in os.listdir(abspath)
              if os.path.isdir(os.path.join(abspath, d)) and not d.startswith(".")),
