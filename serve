@@ -285,20 +285,6 @@ def ensure_file_stream(abspath, relpath, host_url):
         os.replace(tmp, abspath)
 
 
-# ---------------------------------------------------------------------- icons
-FOLDER_ICON = (
-    '<svg viewBox="0 0 16 16" aria-hidden="true">'
-    '<path d="M1.5 12.5V4a1 1 0 0 1 1-1h3.3l1.4 1.6h5.3a1 1 0 0 1 1 1v6.9a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1z"/>'
-    "</svg>"
-)
-FILE_ICON = (
-    '<svg viewBox="0 0 16 16" aria-hidden="true">'
-    '<path d="M4 1.5h5l3 3v10h-8z"/>'
-    '<path d="M9 1.7V4.7h3"/>'
-    "</svg>"
-)
-
-
 # --------------------------------------------------------------------- views
 CSS = """
 body{max-width:46rem;margin:3rem auto;padding:0 1.25rem;
@@ -306,17 +292,9 @@ body{max-width:46rem;margin:3rem auto;padding:0 1.25rem;
   color:#222;background:#fdfdfc}
 a{color:#0645ad;text-decoration:none}a:hover{text-decoration:underline}
 h1{font-size:1.35rem;font-weight:600;margin:0 0 1.5rem;letter-spacing:-.01em}
-h2{font-size:1.05rem;margin:2rem 0 .5rem}
-ul{list-style:none;padding:0;margin:0}
-li{padding:.15rem 0}
-li a{display:flex;align-items:center;gap:.45rem}
-li a svg{flex:0 0 auto;width:1em;height:1em;fill:none;stroke:#8a8a8a;
-  stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-li.file a{color:#333}
 .crumb{font-size:.85rem;color:#888;margin-bottom:.5rem}
 .crumb a{color:#888}
 .empty{color:#999;font-style:italic}
-pre{white-space:pre-wrap;word-wrap:break-word;margin:0}
 #article{line-height:1.65}
 #article h1{font-size:1.5rem;margin:0 0 1rem}
 #article h2{font-size:1.2rem;margin:1.6rem 0 .5rem}
@@ -414,7 +392,7 @@ def api_tree():
     """JSON listing of one node's children, in jsTree's lazy-load shape.
 
     Query: ?path=relative/path (empty/omitted = root). Empty nodes grow
-    subcategories + article stubs on first access, mirroring the list view.
+    subcategories + article stubs on first access, matching the tree view.
     """
     rel = (request.args.get("path") or "").strip("/")
     abspath = safe_join(rel)
@@ -493,7 +471,7 @@ a{color:#0645ad;text-decoration:none}a:hover{text-decoration:underline}
 #modal .content .loading{color:#999;font-style:italic}
 </style></head>
 <body>
-<div class="crumb"><a href="/">list view</a> / tree view</div>
+<div class="crumb">taxonomy</div>
 <h1 style="font-size:1.35rem;margin:0 0 1.5rem">taxonomy</h1>
 <div id="tree"></div>
 <div id="modal"><div class="box"><button class="close" aria-label="close">×</button>
@@ -563,55 +541,24 @@ $(function(){
 </body></html>"""
 
 
+@app.route("/")
 @app.route("/tree")
 def tree_view():
     return Response(TREE_PAGE, mimetype="text/html; charset=utf-8")
 
 
-@app.route("/", defaults={"rel": ""})
 @app.route("/<path:rel>")
 def browse(rel):
+    """Serve an article by path. Folders are browsed via the tree view."""
     rel = rel.rstrip("/")
     abspath = safe_join(rel)
     if abspath is None:
         abort(404)
+    if os.path.isdir(abspath):
+        # Directories are navigated through the tree view at /.
+        return redirect("/", code=302)
     if not os.path.exists(abspath):
         abort(404)
-    parts = [p for p in rel.split("/") if p]
-
-    if os.path.isdir(abspath):
-        if rel and not request.path.endswith("/"):
-            return redirect(request.path + "/", code=302)
-        # Lazy-load: an empty node grows subcategories on first visit, like
-        # article stubs. Generated folders are cached on disk afterwards.
-        if not any_true_child(abspath):
-            try:
-                ensure_children(abspath, rel, request.host_url)
-            except Exception as e:
-                body = (f'<p class="empty">could not grow categories: '
-                        f"{html.escape(type(e).__name__)}: {html.escape(str(e))}</p>")
-                title = pretty_dir(parts[-1]) if parts else "taxonomy"
-                return page(title, body, crumbs(parts))
-        dirs, files = list_children(abspath)
-        base = "/" + "/".join(parts) + "/" if parts else "/"
-        items = [
-            f'<li class="dir"><a href="{base}{html.escape(urllib.parse.quote(d))}/">'
-            f'{FOLDER_ICON}<span>{html.escape(pretty_dir(d))}</span></a></li>'
-            for d in dirs
-        ]
-        items += [
-            f'<li class="file"><a href="{base}{html.escape(urllib.parse.quote(f))}">'
-            f'{FILE_ICON}<span>{html.escape(humanize(f))}</span></a></li>'
-            for f in files
-        ]
-        if not items:
-            items = ['<li class="empty">nothing here</li>']
-        title = pretty_dir(parts[-1]) if parts else "taxonomy"
-        sub = f'{len(dirs)} folders, {len(files)} articles'
-        body = (f'<ul>{"".join(items)}</ul>'
-                f'<p class="empty">{sub} · <a href="/tree">tree view</a></p>')
-        return page(title, body, crumbs(parts))
-
     if not rel.endswith(".md"):
         abort(404)
 
