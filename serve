@@ -317,6 +317,22 @@ li.file a{color:#333}
 .crumb a{color:#888}
 .empty{color:#999;font-style:italic}
 pre{white-space:pre-wrap;word-wrap:break-word;margin:0}
+#article{line-height:1.65}
+#article h1{font-size:1.5rem;margin:0 0 1rem}
+#article h2{font-size:1.2rem;margin:1.6rem 0 .5rem}
+#article h3{font-size:1.05rem;margin:1.2rem 0 .4rem}
+#article p{margin:0 0 .9rem}
+#article ul,#article ol{margin:0 0 .9rem;padding-left:1.5rem}
+#article ul{list-style:disc}
+#article ol{list-style:decimal}
+#article li{padding:0;margin:.2rem 0;display:list-item}
+#article blockquote{margin:0 0 .9rem;padding-left:.9rem;border-left:3px solid #ddd;color:#555}
+#article code{font:.9em/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;
+  background:#f2f2ef;padding:.1em .3em;border-radius:3px}
+#article pre.code{background:#f5f5f2;padding:.7rem .9rem;border-radius:5px;
+  overflow:auto;margin:0 0 .9rem}
+#article pre.code code{background:none;padding:0}
+#article hr{border:0;border-top:1px solid #e2e2dd;margin:1.2rem 0}
 """
 
 
@@ -438,22 +454,158 @@ def browse(rel):
     return stream_article(abspath, rel)
 
 
+def _inline_md(s):
+    """Render inline Markdown (code, bold, italic, links) on already-escaped text."""
+    s = html.escape(s)
+    s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+    s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
+    s = re.sub(r"__(.+?)__", r"<strong>\1</strong>", s)
+    s = re.sub(r"(?<!\*)\*([^*]+?)\*(?!\*)", r"<em>\1</em>", s)
+    s = re.sub(r"(?<!_)_([^_]+?)_(?!_)", r"<em>\1</em>", s)
+    s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', s)
+    return s
+
+
+_HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
+_ULIST = re.compile(r"^\s*[-*+]\s+")
+_OLIST = re.compile(r"^\s*\d+[.)]\s+")
+_HR = re.compile(r"^\s*([-*_])\1{2,}\s*$")
+_QUOTE = re.compile(r"^\s*>\s?")
+
+
+def render_md_block(lines):
+    """Render a list of raw Markdown lines (one logical block) to HTML."""
+    if not lines:
+        return ""
+    first = lines[0]
+    # fenced code block
+    if first.lstrip().startswith("```"):
+        body = [ln for ln in lines[1:] if not ln.lstrip().startswith("```")]
+        return "<pre class=\"code\"><code>" + html.escape("\n".join(body)) + "</code></pre>"
+    m = _HEADING.match(first)
+    if m:
+        level = len(m.group(1))
+        return f"<h{level}>{_inline_md(m.group(2).strip())}</h{level}>"
+    if _HR.match(first):
+        return "<hr>"
+    # list (unordered or ordered), possibly multi-line
+    if any(_ULIST.match(ln) for ln in lines) or any(_OLIST.match(ln) for ln in lines):
+        ordered = bool(_OLIST.match(first))
+        tag = "ol" if ordered else "ul"
+        pattern = _OLIST if ordered else _ULIST
+        items = []
+        for ln in lines:
+            if pattern.match(ln):
+                items.append(_inline_md(pattern.sub("", ln).strip()))
+            elif items:  # continuation line
+                items[-1] += " " + _inline_md(ln.strip())
+        lis = "".join(f"<li>{it}</li>" for it in items)
+        return f"<{tag}>{lis}</{tag}>"
+    # blockquote
+    if _QUOTE.match(first):
+        text = " ".join(_QUOTE.sub("", ln).strip() for ln in lines)
+        return f"<blockquote>{_inline_md(text)}</blockquote>"
+    # paragraph
+    text = " ".join(ln.strip() for ln in lines if ln.strip())
+    return f"<p>{_inline_md(text)}</p>"
+
+
+def _block_kind(line):
+    """Classify a line as the start of a Markdown block type.
+
+    Only list items and paragraph lines are meant to merge with following lines
+    of the same kind. Headings, rules and code fences are one line each, so they
+    get a unique kind per line index (pass `uid`) to force a flush each time. We
+    return coarse kinds here; callers treat them per the rules above.
+    """
+    s = line.strip()
+    if _HEADING.match(line):
+        return "heading"
+    if _HR.match(line):
+        return "hr"
+    if s.startswith("```"):
+        return "code"
+    if _QUOTE.match(line):
+        return "quote"
+    if _ULIST.match(line):
+        return "ul"
+    if _OLIST.match(line):
+        return "ol"
+    return "p"
+
+
+# Kinds whose consecutive lines all belong to a single rendered block.
+_MERGEABLE = {"ul", "ol", "p", "quote"}
+
+
+def stream_md(gen):
+    """Convert a stream of Markdown text chunks into HTML block-by-block.
+
+    Complete lines are buffered into the current block; the block is flushed
+    (rendered to HTML) when a blank line or a change of block type starts. Lines
+    of the same kind (e.g. consecutive list items, wrapped paragraph text) stay
+    together. A fenced code block is flushed only once its closing fence arrives.
+    Any trailing partial block is flushed at end of stream.
+    """
+    buf = ""
+    block = []
+    kind = None
+    in_fence = False
+    for chunk in gen:
+        buf += chunk
+        while "\n" in buf:
+            line, buf = buf.split("\n", 1)
+            stripped = line.strip()
+            if in_fence:
+                block.append(line)
+                if stripped.startswith("```"):
+                    in_fence = False
+                    yield render_md_block(block)
+                    block, kind = [], None
+                continue
+            if stripped.startswith("```"):
+                if block:
+                    yield render_md_block(block)
+                block, kind, in_fence = [line], "code", True
+                continue
+            if not stripped:  # blank line ends the current block
+                if block:
+                    yield render_md_block(block)
+                    block, kind = [], None
+                continue
+            new_kind = _block_kind(line)
+            # A new block starts when the kind changes, or when the previous
+            # kind is one-and-done (heading/hr/code) and cannot merge lines.
+            if block and (new_kind != kind or kind not in _MERGEABLE):
+                yield render_md_block(block)
+                block = []
+            kind = new_kind
+            block.append(line)
+    if buf.strip():
+        if block and (kind not in _MERGEABLE or _block_kind(buf) != kind):
+            yield render_md_block(block)
+            block = []
+        block.append(buf)
+    if block:
+        yield render_md_block(block)
+
+
 def stream_article(abspath, rel):
-    """Render an article, streaming generated text into the page as it arrives."""
+    """Render an article, streaming Markdown converted to HTML as it arrives."""
     parts = [p for p in rel.split("/") if p]
     title = os.path.basename(rel)[: -len(".md")]
     raw_href = html.escape(urllib.parse.quote(request.path) + "?raw=1")
     host_url = request.host_url  # must be read inside the request context
-    head = page(title, "", crumbs(parts[:-1]), close=False) + '<pre id="article">'
+    head = page(title, "", crumbs(parts[:-1]), close=False) + '<div id="article">'
 
     def body():
         yield head
         try:
-            for piece in ensure_file_stream(abspath, rel, host_url):
-                yield html.escape(piece)
+            for out in stream_md(ensure_file_stream(abspath, rel, host_url)):
+                yield out
         except Exception as e:  # surface the failure instead of a truncated page
-            yield html.escape(f"\n\n[generation failed: {type(e).__name__}: {e}]")
-        yield f'</pre><p class="empty"><a href="{raw_href}">raw</a></p></body></html>'
+            yield html.escape(f"<p>[generation failed: {type(e).__name__}: {e}]</p>")
+        yield f'</div><p class="empty"><a href="{raw_href}">raw</a></p></body></html>'
 
     return Response(
         body(),
