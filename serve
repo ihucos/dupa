@@ -67,6 +67,12 @@ def generate_stream(path, title, host_url):
             ],
             "temperature": 0.7,
             "stream": True,
+            # DeepSeek V4.1 Flash is a reasoning model: by default it spends
+            # ~2000 hidden reasoning tokens before emitting any content, which
+            # shows up as 5-10s of dead air. Only enabled:false actually turns
+            # this off (effort:minimal/low and exclude:true are ignored).
+            "reasoning": {"enabled": False},
+            "provider": {"sort": "throughput"},
         }
     ).encode()
     req = urllib.request.Request(
@@ -125,6 +131,20 @@ def ensure_file_stream(abspath, relpath, host_url):
         os.replace(tmp, abspath)
 
 
+# ---------------------------------------------------------------------- icons
+FOLDER_ICON = (
+    '<svg viewBox="0 0 16 16" aria-hidden="true">'
+    '<path d="M1.5 12.5V4a1 1 0 0 1 1-1h3.3l1.4 1.6h5.3a1 1 0 0 1 1 1v6.9a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1z"/>'
+    "</svg>"
+)
+FILE_ICON = (
+    '<svg viewBox="0 0 16 16" aria-hidden="true">'
+    '<path d="M4 1.5h5l3 3v10h-8z"/>'
+    '<path d="M9 1.7V4.7h3"/>'
+    "</svg>"
+)
+
+
 # --------------------------------------------------------------------- views
 CSS = """
 body{max-width:46rem;margin:3rem auto;padding:0 1.25rem;
@@ -135,7 +155,9 @@ h1{font-size:1.35rem;font-weight:600;margin:0 0 1.5rem;letter-spacing:-.01em}
 h2{font-size:1.05rem;margin:2rem 0 .5rem}
 ul{list-style:none;padding:0;margin:0}
 li{padding:.15rem 0}
-li.dir a:before{content:"\\1F4C1\\00a0";opacity:.55}
+li a{display:flex;align-items:center;gap:.45rem}
+li a svg{flex:0 0 auto;width:1em;height:1em;fill:none;stroke:#8a8a8a;
+  stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 li.file a{color:#333}
 .crumb{font-size:.85rem;color:#888;margin-bottom:.5rem}
 .crumb a{color:#888}
@@ -228,12 +250,12 @@ def browse(rel):
         base = "/" + "/".join(parts) + "/" if parts else "/"
         items = [
             f'<li class="dir"><a href="{base}{html.escape(urllib.parse.quote(d))}/">'
-            f"{html.escape(pretty_dir(d))}</a></li>"
+            f'{FOLDER_ICON}<span>{html.escape(pretty_dir(d))}</span></a></li>'
             for d in dirs
         ]
         items += [
             f'<li class="file"><a href="{base}{html.escape(urllib.parse.quote(f))}">'
-            f"{html.escape(humanize(f))}</a></li>"
+            f'{FILE_ICON}<span>{html.escape(humanize(f))}</span></a></li>'
             for f in files
         ]
         if not items:
