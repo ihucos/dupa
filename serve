@@ -5,8 +5,9 @@
 # ///
 """Minimal browse server for ./taxonomy.
 
-Empty .md files are encyclopedia article stubs: on first access the article is
-generated with deepseek-v4.1 via OpenRouter and written to disk (cached).
+Browsing happens through a lazy-loading jsTree; articles open in a modal.
+Empty folders grow subcategories and article stubs on first access, and empty
+.md stubs are generated (streamed from OpenRouter) and cached on disk.
 
 Run directly (uv resolves flask automatically, no venv needed):
 
@@ -36,19 +37,20 @@ _locks_guard = threading.Lock()
 
 # ---------------------------------------------------------------- generation
 SYSTEM = (
-    "You are an encyclopedia author. Write clean, factual, neutral prose in Markdown. "
-    "Start with a single '# Title' line. Use short paragraphs and section headings (##). "
-    "Do not add a preamble or closing remarks."
+    "You are an encyclopedia author. Write clean, factual, neutral prose in "
+    "Markdown. Start with a single '# Title' line. Use short paragraphs and "
+    "section headings (##). Do not add a preamble or closing remarks."
 )
 
 
 CATEGORY_SYSTEM = (
-    "You are designing a taxonomy. Output strictly a JSON object, no prose, no fences."
+    "You are designing a taxonomy. Output strictly a JSON object, no prose, "
+    "no fences."
 )
 
 TITLES_SYSTEM = (
-    "You generate encyclopedia article titles. "
-    "Output strictly a JSON object, no prose, no fences."
+    "You generate encyclopedia article titles. Output strictly a JSON object, "
+    "no prose, no fences."
 )
 
 
@@ -94,7 +96,8 @@ def build_category_prompt(path, count):
         f"The taxonomy node \"{crumbs}\" currently has no subtopics. "
         f"Propose {count} subtopics (sub-categories) that cleanly partition it, "
         "ordered from most to least fundamental.\n"
-        "Return JSON: {\"categories\": [{\"name\": snake_case, \"description\": one short sentence}]}.\n"
+        "Return JSON: {\"categories\": [{\"name\": snake_case, "
+        "\"description\": one short sentence}]}.\n"
         "Names: lowercase ASCII, underscores instead of spaces, no slashes, "
         "specific to the node (not the node's own name repeated)."
     )
@@ -102,7 +105,9 @@ def build_category_prompt(path, count):
 
 def generate_categories(path, count, host_url):
     """Ask the model for subcategory folder names for an empty node."""
-    data = _chat_json(CATEGORY_SYSTEM, build_category_prompt(path, count), 0.6, host_url)
+    data = _chat_json(
+        CATEGORY_SYSTEM, build_category_prompt(path, count), 0.6, host_url
+    )
     names = [c.get("name", "") for c in (data.get("categories") or [])]
     return [n for n in (slug_dir(n) for n in names) if n]
 
@@ -147,7 +152,6 @@ def generate_titles(path, count, host_url):
             seen.add(t.lower())
             out.append(t)
     return out
-
 
 
 _DIR_BAD = re.compile(r"[^a-z0-9_]+")
@@ -314,13 +318,13 @@ h1{font-size:1.35rem;font-weight:600;margin:0 0 1.5rem;letter-spacing:-.01em}
 """
 
 
-def page(title, body, crumb="", close=True):
-    tail = "</body></html>" if close else ""
+def page_open(title, crumb=""):
+    """Opening HTML for a full-page view; the caller closes the document."""
     return f"""<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html.escape(title)}</title><style>{CSS}</style></head>
-<body>{crumb}<h1>{html.escape(title)}</h1>{body}{tail}"""
+<body>{crumb}<h1>{html.escape(title)}</h1>"""
 
 
 def crumbs(parts):
@@ -381,7 +385,7 @@ def list_children(abspath):
     )
     files = sorted(
         (f for f in entries
-         if os.path.isfile(os.path.join(abspath, f)) and f.endswith(".md")),
+         if f.endswith(".md") and os.path.isfile(os.path.join(abspath, f))),
         key=str.lower,
     )
     return dirs, files
@@ -407,25 +411,21 @@ def api_tree():
     base = "/" + (rel + "/" if rel else "")
     out = []
     for d in dirs:
-        child = (rel + "/" + d) if rel else d
         out.append({
-            "id": child,
+            "id": (rel + "/" + d) if rel else d,
             "text": pretty_dir(d),
             "type": "default",
             "children": True,  # lazily fetched
         })
     for f in files:
-        child = (rel + "/" + f) if rel else f
         out.append({
-            "id": child,
+            "id": (rel + "/" + f) if rel else f,
             "text": humanize(f),
             "type": "file",
             "icon": "jstree-file",
             "a_attr": {"href": base + urllib.parse.quote(f)},
         })
-    return app.response_class(
-        json.dumps(out), mimetype="application/json"
-    )
+    return app.response_class(json.dumps(out), mimetype="application/json")
 
 
 TREE_PAGE = """<!doctype html>
@@ -557,9 +557,7 @@ def browse(rel):
     if os.path.isdir(abspath):
         # Directories are navigated through the tree view at /.
         return redirect("/", code=302)
-    if not os.path.exists(abspath):
-        abort(404)
-    if not rel.endswith(".md"):
+    if not rel.endswith(".md") or not os.path.isfile(abspath):
         abort(404)
 
     if request.args.get("raw"):
@@ -595,7 +593,8 @@ def render_md_block(lines):
     # fenced code block
     if first.lstrip().startswith("```"):
         body = [ln for ln in lines[1:] if not ln.lstrip().startswith("```")]
-        return "<pre class=\"code\"><code>" + html.escape("\n".join(body)) + "</code></pre>"
+        code = html.escape("\n".join(body))
+        return f'<pre class="code"><code>{code}</code></pre>'
     m = _HEADING.match(first)
     if m:
         level = len(m.group(1))
@@ -720,16 +719,19 @@ def stream_article(abspath, rel):
         head = ""
         tail = ""
     else:
-        head = page(title, "", crumbs(parts[:-1]), close=False) + '<div id="article">'
-        tail = f'</div><p class="empty"><a href="{raw_href}">raw</a></p></body></html>'
+        head = page_open(title, crumbs(parts[:-1])) + '<div id="article">'
+        tail = (f'</div><p class="empty"><a href="{raw_href}">raw</a></p>'
+                "</body></html>")
 
     def body():
         yield head
         try:
             for out in stream_md(ensure_file_stream(abspath, rel, host_url)):
                 yield out
-        except Exception as e:  # surface the failure instead of a truncated page
-            yield f"<p>[generation failed: {html.escape(type(e).__name__)}: {html.escape(str(e))}]</p>"
+        except Exception as e:  # surface the failure, don't truncate silently
+            name = html.escape(type(e).__name__)
+            msg = html.escape(str(e))
+            yield f"<p>[generation failed: {name}: {msg}]</p>"
         yield tail
 
     return Response(
