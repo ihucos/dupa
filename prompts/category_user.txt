@@ -4,7 +4,8 @@ Context you must respect:
 - Sibling folders already at this level: {{ siblings }}
 - Folders already inside this node: {{ existing }}
 - Existing top-level categories: {{ roots }}
-Those names are a stop list: do not reuse them, and do not carve a sibling's subject up again inside this node.
+- Start of this node's own article: {{ summary }}
+Those names are a stop list: do not reuse them, and do not carve a sibling's subject up again inside this node. Use the article excerpt to pin down what this node actually covers.
 
 Work in this order:
 1. Identify what kind of node this is: a discipline, a class of things, a place, a period, a person, an organisation, a work, an event, a process, a technology, an organism, or a concept.

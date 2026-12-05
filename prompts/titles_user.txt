@@ -1,9 +1,11 @@
-The taxonomy node "{{ crumbs }}" has no articles yet. Produce exactly {{ count }} encyclopedia article titles about specific topics that belong in this node.
+The taxonomy node "{{ crumbs }}" has no subtopics yet. Produce exactly {{ count }} names for subtopic folders inside this node. Each becomes a concept directory with its own article, so the name must be a specific, article-sized topic.
 
 Context you must respect:
 - Folder names at this level (do not reuse as titles): {{ siblings }}
 - Names already present in this node (do not reuse): {{ avoid }}
 - Existing top-level categories (do not reuse as whole titles): {{ roots }}
+- Start of this node's own article: {{ summary }}
+Each title becomes a subtopic folder of this node, so use the article excerpt to stay inside what the node covers.
 
 Before answering, silently identify what kind of node this is, then use the matching article slots from your instructions: a discipline needs concepts, theories, methods, people, works and applications; a person needs life, works, ideas and legacy; a place needs geography, history, politics, economy and culture; an event needs causes, actors, course and consequences; a work needs creation, content, themes, reception and influence; a concept needs definition, properties, types, evidence, applications and debates; and so on.
 

@@ -50,20 +50,21 @@ $(function () {
     },
     plugins: ['wholerow', 'types'],
     types: {
-      'default': { 'icon': 'jstree-folder' },
-      'file':    { 'icon': 'jstree-file' }
+      'node': { 'icon': 'jstree-folder' }
     }
   });
-  // Handle clicks directly on the anchor so they fire on EVERY click, even when
-  // the node is already selected (jsTree skips select_node in that case).
+
+  // Clicking a node name expands or collapses it, growing its children the
+  // first time. Each row also carries a small "article" link (see api_tree),
+  // which opens that node's own article in the modal.
   $('#tree').on('click', 'a', function (e) {
     e.preventDefault();
-    var node = $('#tree').jstree('get_node', this);
-    if (!node || !node.id) return;
-    if (node.type === 'file' && node.a_attr && node.a_attr.href) {
-      openArticle(node.a_attr.href);
-    } else {
-      $('#tree').jstree('toggle_node', this);
-    }
+    if ($(e.target).hasClass('node-article')) return; // handled below
+    $('#tree').jstree('toggle_node', this);
+  });
+  $('#tree').on('click', '.node-article', function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    openArticle($(this).attr('data-href'));
   });
 });

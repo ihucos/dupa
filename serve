@@ -5,9 +5,14 @@
 # ///
 """Minimal browse server for ./taxonomy.
 
-Browsing happens through a lazy-loading jsTree; articles open in a modal.
-Empty folders grow subcategories and article stubs on first access, and empty
-.md stubs are generated (streamed from OpenRouter) and cached on disk.
+Every node is a directory. Each node has its own article.md, and may also have
+child directories (subtopics) that grow lazily. Browsing happens through a
+lazy-loading jsTree; clicking a node opens its article in a modal, while the
+tree arrow expands its children.
+
+Empty nodes grow child nodes on first expansion, and empty article.md files are
+generated (streamed from OpenRouter) and cached on disk. Legacy loose .md
+article nodes are no longer part of the tree model.
 
 Run directly (uv resolves flask automatically, no venv needed):
 
@@ -154,9 +159,8 @@ class OpenRouter:
 
 
 # --------------------------------------------------------------- naming
-_TITLE_BAD = re.compile(r'[/\\:*?"<>|\x00-\x1f]')
-_TITLE_SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .,'()\-&!+]*$")
-_DIR_BAD = re.compile(r"[^A-Za-z0-9 ]+")
+_NAME_BAD = re.compile(r"[^A-Za-z0-9 .,'()&!+]+")
+_NAME_SAFE = re.compile(r"^[A-Za-z0-9]")
 
 _MINOR_WORDS = {
     "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into",
@@ -164,56 +168,42 @@ _MINOR_WORDS = {
     "via", "vs", "with", "within", "without",
 }
 
-# Generic names that add no structure and should never become folders or articles.
-_CATEGORY_STOP = {
-    "other", "miscellaneous", "misc", "general", "introduction", "overview",
-    "topics", "related", "related topics", "various", "notable examples",
-    "other topics", "everything else", "remaining topics",
-}
-_TITLE_STOP = {
-    "introduction", "overview", "summary", "further reading", "references",
-    "external links", "see also", "notes", "bibliography",
+# Generic names that add no structure and must never become node folders.
+_STOP_NAMES = {
+    "other", "others", "miscellaneous", "misc", "general", "introduction",
+    "overview", "overviews", "topics", "related", "related topics", "various",
+    "notable examples", "other topics", "everything else", "remaining topics",
+    "summary", "further reading", "references", "external links", "see also",
+    "notes", "bibliography",
 }
 
 
-def _title_case(text):
-    """Title-case text only when it has mixed case (all-caps/lower stay as is)."""
-    if text == text.upper() or text == text.lower():
-        return text
-    return " ".join(w[:1].upper() + w[1:] for w in text.split(" "))
+def clean_name(name):
+    """Turn a model-proposed name into a plain, display-ready folder name.
 
+    Categories and titles both end up as node directories shown raw to humans,
+    so they share this single sanitiser: words separated by spaces, Title Case
+    with minor words lowercase, and no characters that are awkward in a path.
 
-def clean_title(title):
-    """Sanitise a model-proposed article title into a safe, tidy filename stem."""
-    title = title.replace("/", " and ").replace("\\", " ")
-    title = _TITLE_BAD.sub("", title).strip().rstrip(".")
-    title = re.sub(r"\s+", " ", title)
-    if not _TITLE_SAFE.match(title):
-        return ""
-    # Filenames are shown raw, so keep titles presentable: Title Case, no
-    # trailing spaces, no doubled punctuation.
-    title = re.sub(r"\s*([,:;])\s*", r"\1 ", title).strip()
-    title = re.sub(r"\s+([)\-])", r"\1", title)
-    title = re.sub(r"([(\-])\s+", r"\1", title)
-    return _title_case(title)
-
-
-def slug_dir(name):
-    """Normalise a model-proposed category name into a plain folder name.
-
-    Folder names are shown raw, so they should read like normal English: words
-    separated by spaces, Title Case, minor words lowercase.
+    Returns "" when the result would be unusable (empty, or a generic filler
+    name such as "Overview").
     """
+    name = name.replace("/", " and ").replace("\\", " ")
     name = name.replace("_", " ").replace("-", " ")
-    name = _DIR_BAD.sub(" ", name)
+    name = _NAME_BAD.sub(" ", name)
     words = name.split()
+    if not words or not _NAME_SAFE.match(" ".join(words)):
+        return ""
+    raw = " ".join(words)
+    if raw.casefold() in _STOP_NAMES:
+        return ""
     last = len(words) - 1
     out = []
     for i, word in enumerate(words):
         lower = word.lower()
         if 0 < i < last and lower in _MINOR_WORDS:
             out.append(lower)
-        elif word.isupper() or word.islower():
+        elif word.islower() or word.isupper():
             out.append(word[:1].upper() + word[1:].lower())
         else:
             out.append(word)
@@ -234,13 +224,32 @@ def visible_dirs(abspath):
     ]
 
 
-def visible_article_titles(abspath):
-    """Filename stems of non-hidden Markdown articles in a folder."""
-    return [
-        os.path.splitext(f)[0]
-        for f in os.listdir(abspath)
-        if f.endswith(".md") and not f.startswith(".") and os.path.isfile(os.path.join(abspath, f))
-    ]
+def article_path(abspath):
+    """Path to the article that belongs to a node directory."""
+    return os.path.join(abspath, "article.md")
+
+
+def article_summary(abspath, limit=900):
+    """Short plain-text excerpt of a node's article, for prompting.
+
+    Articles are generated lazily, so a node often has none yet. In that case
+    the children gathered under it are used as a summary of what it covers:
+    they are the model's own idea of the node's contents.
+    """
+    path = article_path(abspath)
+    text = ""
+    if os.path.isfile(path) and os.path.getsize(path) > 0:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    if not text.strip():
+        children = visible_dirs(abspath)
+        if not children:
+            return "(none)"
+        return "(article not written yet) already covers: " + _join_names(children)
+    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = re.sub(r"[#*_>]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return (text[:limit] + "...") if len(text) > limit else (text or "(none)")
 
 
 def sibling_names(relpath):
@@ -273,7 +282,29 @@ def _category_proposals(data):
     return out
 
 
-def generate_categories(path, count, host_url, siblings=(), existing=(), roots=()):
+def _clean_names(raw_names, count, *blocked_groups):
+    """Sanitise model-proposed names into unique folder names.
+
+    Drops anything unusable or already taken (case-insensitively) and stops
+    once `count` distinct names have been kept.
+    """
+    blocked = {n.casefold() for group in blocked_groups for n in group}
+    out, seen = [], set()
+    for raw in raw_names:
+        if not isinstance(raw, str):
+            continue
+        name = clean_name(raw)
+        key = name.casefold()
+        if not name or key in seen or key in blocked:
+            continue
+        seen.add(key)
+        out.append(name)
+        if len(out) == count:
+            break
+    return out
+
+
+def generate_categories(path, count, host_url, siblings=(), existing=(), roots=(), summary="(none)"):
     """Ask the model to draft categories, then have it edit the draft into a final set.
 
     Querying more candidates than needed gives the editor room to merge weak or
@@ -288,6 +319,7 @@ def generate_categories(path, count, host_url, siblings=(), existing=(), roots=(
         siblings=_join_names(siblings),
         existing=_join_names(existing),
         roots=_join_names(roots),
+        summary=summary,
     )
     draft_data = OpenRouter.chat_json(system, user, CATEGORY_TEMPERATURE, host_url)
     draft = _category_proposals(draft_data)
@@ -302,6 +334,7 @@ def generate_categories(path, count, host_url, siblings=(), existing=(), roots=(
         siblings=_join_names(siblings),
         existing=_join_names(existing),
         roots=_join_names(roots),
+        summary=summary,
         candidates=json.dumps(draft, ensure_ascii=False, indent=2),
     )
     final_data = OpenRouter.chat_json(
@@ -310,24 +343,11 @@ def generate_categories(path, count, host_url, siblings=(), existing=(), roots=(
     names = [c.get("name", "") for c in _category_proposals(final_data)]
     if not names:  # editor returned nothing usable; keep the best draft names
         names = [c["name"] for c in draft]
-
-    blocked = {n.casefold() for n in (*siblings, *existing, *roots)}
-    blocked |= _CATEGORY_STOP
-    out, seen = [], set()
-    for raw in names:
-        slug = slug_dir(raw) if isinstance(raw, str) else ""
-        key = slug.casefold()
-        if not slug or key in seen or key in blocked:
-            continue
-        seen.add(key)
-        out.append(slug)
-        if len(out) == count:
-            break
-    return out
+    return _clean_names(names, count, siblings, existing, roots)
 
 
-def generate_titles(path, count, host_url, avoid=(), siblings=(), roots=()):
-    """Ask the model for article titles (filenames) for an empty node."""
+def generate_titles(path, count, host_url, avoid=(), siblings=(), roots=(), summary="(none)"):
+    """Ask the model for child concept names (directories) for a node."""
     system = prompt("titles_system")
     user = prompt(
         "titles_user",
@@ -336,43 +356,45 @@ def generate_titles(path, count, host_url, avoid=(), siblings=(), roots=()):
         avoid=_join_names(avoid),
         siblings=_join_names(siblings),
         roots=_join_names(roots),
+        summary=summary,
     )
     data = OpenRouter.chat_json(system, user, TITLES_TEMPERATURE, host_url)
-    blocked = {n.casefold() for n in (*avoid, *siblings, *roots)}
-    blocked |= _TITLE_STOP
-    node = os.path.basename(path).casefold()
-    titles, seen = [], set()
-    for raw in data.get("titles") or []:
-        if not isinstance(raw, str):
-            continue
-        title = clean_title(raw)
-        key = title.casefold()
-        if not title or key in seen or key in blocked or key == node:
-            continue
-        seen.add(key)
-        titles.append(title)
-        if len(titles) == count:
-            break
-    return titles
+    # A node must not sprout a child named after itself.
+    blocked = (*avoid, *siblings, *roots, os.path.basename(path))
+    return _clean_names(data.get("titles") or [], count, blocked)
 
 
 def has_children(abspath):
-    """True if the dir already has a subfolder or article (ignores tmp files)."""
-    for entry in os.listdir(abspath):
-        if entry.startswith("."):
-            continue
-        if os.path.isdir(os.path.join(abspath, entry)) or entry.endswith(".md"):
-            return True
-    return False
+    """True if the node already has child node directories."""
+    return bool(visible_dirs(abspath))
+
+
+def create_node(parent_abs, name):
+    """Create a child node directory with an empty article.md stub.
+
+    Returns the created name, or None when the name is unusable or already in
+    use. This is the single choke point for node creation, so generic names and
+    names that are already taken are rejected here rather than in each caller.
+    """
+    name = name.strip()
+    if not name or name.casefold() in _STOP_NAMES:
+        return None
+    if len(name.encode()) > 255 or name.startswith("."):
+        return None
+    node_abs = os.path.join(parent_abs, name)
+    if os.path.exists(node_abs):
+        return None
+    os.makedirs(node_abs)
+    open(article_path(node_abs), "w", encoding="utf-8").close()
+    return name
 
 
 def ensure_children(abspath, relpath, host_url):
-    """Populate an empty directory with generated subcategories and article stubs.
+    """Populate an empty node with generated child concept directories.
 
-    Writes folders (categories) and empty .md files (article stubs, filled lazily
-    on click) so the node is no longer empty; the result is cached on disk.
-    Subcategories stop being created at MAX_DEPTH; deeper nodes only get
-    articles, so the taxonomy terminates.
+    Both structural categories and specific article-sized topics become child
+    directories, each with an empty article.md stub. Their own articles and
+    children are generated lazily when the viewer opens or expands them.
     """
     with _lock_for(abspath + "#dir"):
         # Re-check under the lock: another request may have filled it already.
@@ -381,40 +403,42 @@ def ensure_children(abspath, relpath, host_url):
         depth = len([p for p in relpath.split("/") if p])
         siblings = sibling_names(relpath)
         roots = top_level_names()
-        existing_dirs = visible_dirs(abspath)
-        existing_titles = visible_article_titles(abspath)
-        created_dirs = []
+        existing = visible_dirs(abspath)
+        summary = article_summary(abspath)
         if depth < MAX_DEPTH:
             for name in generate_categories(
                 relpath, MAX_CATEGORIES, host_url,
-                siblings=siblings, existing=existing_dirs, roots=roots,
+                siblings=siblings, existing=existing, roots=roots, summary=summary,
             ):
-                os.makedirs(os.path.join(abspath, name), exist_ok=True)
-                created_dirs.append(name)
-        avoid = [*existing_dirs, *created_dirs, *existing_titles]
+                create_node(abspath, name)
+        avoid = [*existing, *visible_dirs(abspath)]
         for title in generate_titles(
             relpath, MAX_ARTICLES, host_url,
-            avoid=avoid, siblings=siblings, roots=roots,
+            avoid=avoid, siblings=siblings, roots=roots, summary=summary,
         ):
-            path = os.path.join(abspath, title + ".md")
-            if len(os.path.basename(path).encode()) > 255 or os.path.exists(path):
-                continue
-            open(path, "w", encoding="utf-8").close()
+            create_node(abspath, title)
 
 
-def ensure_file_stream(abspath, relpath, host_url):
-    """Generate the article for relpath on first access, yielding text as it streams.
+def ensure_article_stream(abspath, relpath, host_url):
+    """Generate a node's article on first access, yielding text as it streams.
 
     The full text is buffered here (not in the browser) so the file is only written
     once complete; concurrent viewers of the same article share the work.
     """
-    with _lock_for(abspath):
-        if os.path.getsize(abspath) > 0:
-            with open(abspath, encoding="utf-8") as f:
+    path = article_path(abspath)
+    with _lock_for(path):
+        if os.path.isfile(path) and os.path.getsize(path) > 0:
+            with open(path, encoding="utf-8") as f:
                 yield f.read()
             return
-        title = os.path.splitext(os.path.basename(abspath))[0]
-        user = prompt("article_user", title=title, crumbs=_crumbs(os.path.dirname(relpath)))
+        title = os.path.basename(abspath)
+        children = visible_dirs(abspath)
+        user = prompt(
+            "article_user",
+            title=title,
+            crumbs=_crumbs(os.path.dirname(relpath)),
+            children=_join_names(children),
+        )
         chunks = []
         for piece in OpenRouter.stream(prompt("article_system"), user, ARTICLE_TEMPERATURE, host_url):
             chunks.append(piece)
@@ -422,85 +446,76 @@ def ensure_file_stream(abspath, relpath, host_url):
         text = "".join(chunks).strip() + "\n"
         if not text.strip():
             raise RuntimeError("empty response from model")
-        tmp = abspath + ".tmp"
+        tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
-        os.replace(tmp, abspath)
+        os.replace(tmp, path)
 
 
 # --------------------------------------------------------------------- views
 def safe_join(rel):
-    """Resolve a relative URL path inside ROOT, or None."""
+    """Resolve a relative URL path inside ROOT, or None.
+
+    Both sides are realpath'd: ROOT itself may sit under a symlinked directory
+    (on macOS /tmp is a link to /private/tmp), and comparing a resolved path
+    against an unresolved root would reject every request.
+    """
     rel = rel.strip("/")
-    abspath = os.path.realpath(os.path.join(ROOT, rel))
-    if abspath != ROOT and not abspath.startswith(ROOT + os.sep):
+    root = os.path.realpath(ROOT)
+    abspath = os.path.realpath(os.path.join(root, rel))
+    if abspath != root and not abspath.startswith(root + os.sep):
         return None
     return abspath
 
 
-def list_children(abspath):
-    """Return (sorted dirs, sorted .md files) for a directory."""
-    entries = os.listdir(abspath)
-    dirs = sorted(
-        (d for d in entries
-         if os.path.isdir(os.path.join(abspath, d)) and not d.startswith(".")),
-        key=str.lower,
-    )
-    files = sorted(
-        (f for f in entries
-         if f.endswith(".md") and os.path.isfile(os.path.join(abspath, f))),
-        key=str.lower,
-    )
-    return dirs, files
+def _dir_node(rel, name, parent_abs):
+    """jsTree node for a child concept.
 
-
-def _dir_node(rel, name):
-    """jsTree node for a subcategory folder."""
+    Every node can be expanded: its children are fetched lazily, and an empty
+    node grows some on first expansion. The name expands the node; the small
+    "article" link in the same row opens the node's own article in the modal,
+    so the article and the children are separately reachable.
+    """
     node_path = f"{rel}/{name}" if rel else name
-    return {
+    node_href = "/" + urllib.parse.quote(node_path, safe="/") + "/"
+    child_abs = os.path.join(parent_abs, name)
+    node = {
         "id": urllib.parse.quote(node_path, safe="/"),
-        "text": name,
-        "type": "default",
-        "children": True,  # lazily fetched
+        "text": (
+            html.escape(name)
+            + ' <span class="node-article" title="open article" data-href="'
+            + html.escape(node_href) + '">article</span>'
+        ),
+        "type": "node",
+        "children": True,  # lazily fetched; emptiness is decided by the server
+        "icon": "jstree-folder" if has_children(child_abs) else "jstree-file",
     }
-
-
-def _file_node(rel, name, href):
-    """jsTree node for an article file."""
-    node_path = f"{rel}/{name}" if rel else name
-    return {
-        "id": urllib.parse.quote(node_path, safe="/"),
-        "text": name,
-        "type": "file",
-        "icon": "jstree-file",
-        "a_attr": {"href": href},
-    }
+    return node
 
 
 @app.route("/api/tree")
 def api_tree():
-    """JSON listing of one node's children, in jsTree's lazy-load shape.
+    """JSON listing of one node's child directories, in jsTree's lazy-load shape.
 
-    Query: ?path=relative/path (empty/omitted = root). Empty nodes grow
-    subcategories + article stubs on first access, matching the tree view.
+    Query: ?path=relative/path (empty/omitted = root). Empty nodes grow child
+    concept directories on first access, matching the tree view.
     """
     rel = (request.args.get("path") or "").strip("/")
     abspath = safe_join(rel)
     if abspath is None or not os.path.isdir(abspath):
         abort(404)
-    if rel != "" and not has_children(abspath):
-        try:
-            ensure_children(abspath, rel, request.host_url)
-        except Exception:
-            pass  # fall through and show whatever exists
+    if rel != "":
+        # Every node owns an article.md, even before its article is generated.
+        if not os.path.exists(article_path(abspath)):
+            open(article_path(abspath), "w", encoding="utf-8").close()
+        if not has_children(abspath):
+            try:
+                ensure_children(abspath, rel, request.host_url)
+            except Exception:
+                pass  # fall through and show whatever exists
 
-    dirs, files = list_children(abspath)
-    base = f"/{rel}/" if rel else "/"
-    nodes = [_dir_node(rel, d) for d in dirs]
-    nodes += [
-        _file_node(rel, f, urllib.parse.quote(base + f, safe="/"))
-        for f in files
-    ]
+    dirs = sorted(visible_dirs(abspath), key=str.lower)
+    nodes = [_dir_node(rel, d, abspath) for d in dirs]
     return app.response_class(json.dumps(nodes), mimetype="application/json")
 
 
@@ -523,19 +538,23 @@ def crumbs(segments):
 
 @app.route("/<path:rel>")
 def browse(rel):
-    """Serve an article by path. Folders are browsed via the tree view."""
-    rel = rel.rstrip("/")
-    abspath = safe_join(rel)
-    if abspath is None:
-        abort(404)
-    if os.path.isdir(abspath):
-        # Directories are navigated through the tree view at /.
+    """Serve a node's article, streaming Markdown rendered to HTML.
+
+    Both "/Some/Node" and "/Some/Node/" resolve to the same article, so a
+    link is valid whether or not it carries a trailing slash.
+    """
+    rel = rel.strip("/")
+    if not rel:
         return redirect("/", code=302)
-    if not rel.endswith(".md") or not os.path.isfile(abspath):
+    abspath = safe_join(rel)
+    if abspath is None or not os.path.isdir(abspath):
         abort(404)
 
     if request.args.get("raw"):
-        with open(abspath, encoding="utf-8") as f:
+        path = article_path(abspath)
+        if not os.path.isfile(path):
+            return Response("", mimetype="text/markdown; charset=utf-8")
+        with open(path, encoding="utf-8") as f:
             return Response(f.read(), mimetype="text/markdown; charset=utf-8")
     return stream_article(abspath, rel)
 
@@ -712,7 +731,7 @@ def stream_article(abspath, rel):
     With ?fragment=1 only the article HTML fragment is streamed (used by the
     tree-view modal to render progressively); otherwise a full page is returned.
     """
-    title = os.path.basename(rel)[: -len(".md")]
+    title = os.path.basename(rel) or "taxonomy"
     host_url = request.host_url  # must be read inside the request context
 
     if request.args.get("fragment"):
@@ -729,7 +748,7 @@ def stream_article(abspath, rel):
     def body():
         yield head
         try:
-            yield from Markdown.stream(ensure_file_stream(abspath, rel, host_url))
+            yield from Markdown.stream(ensure_article_stream(abspath, rel, host_url))
         except Exception as e:  # surface the failure, don't truncate silently
             name = html.escape(type(e).__name__)
             message = html.escape(str(e))

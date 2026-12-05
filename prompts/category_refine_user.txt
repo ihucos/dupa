@@ -5,6 +5,7 @@ Context you must respect:
 - Sibling folders already at this level: {{ siblings }}
 - Folders already inside this node: {{ existing }}
 - Existing top-level categories: {{ roots }}
+- Start of this node's own article: {{ summary }}
 Those names are a stop list. Never repeat one, and never carve a sibling's subject up again inside this node.
 
 Draft categories:
