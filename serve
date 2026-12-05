@@ -23,41 +23,38 @@ import threading
 import urllib.parse
 import urllib.request
 
-from flask import Flask, Response, abort, redirect, request
+from flask import Flask, Response, abort, redirect, render_template, request, send_from_directory
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "taxonomy")
+BASE = os.path.dirname(os.path.abspath(__file__))
+PROMPTS = os.path.join(BASE, "prompts")
 API = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = os.environ.get("OPENROUTER_MODEL", "deepseek/deepseek-v4.1-flash")
 PORT = int(os.environ.get("PORT", "5000"))
 
-app = Flask(__name__)
+# Jinja templates for pages and prompts both live in templates/ and prompts/.
+app = Flask(
+    __name__,
+    template_folder=os.path.join(BASE, "templates"),
+    static_folder=os.path.join(BASE, "assets"),
+)
 _locks = {}
 _locks_guard = threading.Lock()
 
 
+def prompt(name, **ctx):
+    """Render a prompt template from ./prompts (plain text, Jinja syntax).
+
+    Prompts are hand-edited plain text, so rendering never HTML-escapes values
+    (crumbs contain '>' etc. that must reach the model verbatim).
+    """
+    with open(os.path.join(PROMPTS, name + ".txt"), encoding="utf-8") as f:
+        src = f.read()
+    env = app.jinja_env.overlay(autoescape=False)
+    return env.from_string(src).render(**ctx)
+
+
 # ---------------------------------------------------------------- generation
-SYSTEM = (
-    "You are an encyclopedia author. Write clean, factual, neutral prose in "
-    "Markdown. Start with a single '# Title' line. Use short paragraphs and "
-    "section headings (##). Do not add a preamble or closing remarks."
-)
-
-
-CATEGORY_SYSTEM = (
-    "You are designing a taxonomy. Folder names are shown to humans exactly as "
-    "you write them, so they must read like plain English (e.g. \"Quantum "
-    "Mechanics\", not \"quantum_mechanics\" or \"quantum-mechanics\"). Output "
-    "strictly a JSON object, no prose, no fences."
-)
-
-TITLES_SYSTEM = (
-    "You generate encyclopedia article titles. Titles are shown to humans "
-    "exactly as you write them and are used verbatim as filenames, so they must "
-    "read like plain English (e.g. \"Mercury (Planet)\", not "
-    "\"mercury_planet\"). Output strictly a JSON object, no prose, no fences."
-)
-
-
 def _chat_json(system, user, temperature, host_url):
     """One non-streaming JSON-mode completion; returns the parsed object."""
     key = os.environ.get("OPENROUTER_API_KEY")
@@ -96,25 +93,13 @@ def _chat_json(system, user, temperature, host_url):
 def build_category_prompt(path, count):
     sections = [p for p in path.split("/") if p]
     crumbs = " > ".join(sections) or "(root)"
-    return (
-        f"The taxonomy node \"{crumbs}\" currently has no subtopics. "
-        f"Propose {count} subtopics (sub-categories) that cleanly partition it, "
-        "ordered from most to least fundamental.\n"
-        "Return JSON: {\"categories\": [{\"name\": Title Case, "
-        "\"description\": one short sentence}]}.\n"
-        "Names are used verbatim as folder names, so they must read like plain "
-        "English: Title Case words separated by single spaces, e.g. "
-        "\"Quantum Mechanics\", \"History of Mathematics\". Keep short words "
-        "(and, of, the, in, for) lowercase unless first. No hyphens, "
-        "underscores, dots, slashes or other punctuation; 1-4 words; specific "
-        "to the node (not the node's own name repeated)."
-    )
+    return prompt("category_user", crumbs=crumbs, count=count)
 
 
 def generate_categories(path, count, host_url):
     """Ask the model for subcategory folder names for an empty node."""
     data = _chat_json(
-        CATEGORY_SYSTEM, build_category_prompt(path, count), 0.6, host_url
+        prompt("category_system"), build_category_prompt(path, count), 0.6, host_url
     )
     names = [c.get("name", "") for c in (data.get("categories") or [])]
     return [n for n in (slug_dir(n) for n in names) if n][:count]
@@ -123,18 +108,7 @@ def generate_categories(path, count, host_url):
 def build_titles_prompt(path, count):
     sections = [p for p in path.split("/") if p]
     crumbs = " > ".join(sections) or "(root)"
-    return (
-        f"The taxonomy node \"{crumbs}\" has no articles yet. "
-        f"Produce {count} encyclopedia article titles about topics that belong in "
-        "this exact node and its parent context.\n"
-        "Rules: each title is used verbatim as a filename, so it must read well as "
-        "plain text: Title Case with spaces between words, 1-8 words, no "
-        "snake_case/kebab-case, no slashes, dots, colons, question marks or file "
-        "extensions; concrete and specific; disambiguate ambiguous names in "
-        "parentheses like \"Mercury (Planet)\"; do not repeat the node's own name; "
-        "no duplicates.\n"
-        "Return JSON: {\"titles\": [\"Title One\", \"Title Two\", ...]}."
-    )
+    return prompt("titles_user", crumbs=crumbs, count=count)
 
 
 _TITLE_BAD = re.compile(r'[/\\\\:*?"<>|\x00-\x1f]')
@@ -160,7 +134,7 @@ def clean_title(t):
 
 def generate_titles(path, count, host_url):
     """Ask the model for article titles (filenames) for an empty node."""
-    data = _chat_json(TITLES_SYSTEM, build_titles_prompt(path, count), 0.8, host_url)
+    data = _chat_json(prompt("titles_system"), build_titles_prompt(path, count), 0.8, host_url)
     raw = data.get("titles") or []
     out, seen = [], set()
     for t in raw:
@@ -247,15 +221,7 @@ def any_true_child(abspath):
 def build_prompt(path, title):
     sections = [p for p in path.split("/")[:-1] if p]
     crumbs = " > ".join(sections) or "(root)"
-    return (
-        f"Write an encyclopedia article titled \"{title}\".\n"
-        f"It belongs to this taxonomy branch: {crumbs}.\n"
-        # The title is already a plain-English name; use it as the heading
-        # verbatim rather than re-casing or reformatting it.
-        "Use the title exactly as given for the opening '# ' heading.\n"
-        "Keep it focused on the specific topic, roughly 400-700 words. "
-        "Link related concepts in plain text (no links, no citations)."
-    )
+    return prompt("article_user", title=title, crumbs=crumbs)
 
 
 def generate_stream(path, title, host_url):
@@ -267,7 +233,7 @@ def generate_stream(path, title, host_url):
         {
             "model": MODEL,
             "messages": [
-                {"role": "system", "content": SYSTEM},
+                {"role": "system", "content": prompt("article_system")},
                 {"role": "user", "content": build_prompt(path, title)},
             ],
             "temperature": 0.7,
@@ -337,53 +303,6 @@ def ensure_file_stream(abspath, relpath, host_url):
 
 
 # --------------------------------------------------------------------- views
-CSS = """
-body{max-width:46rem;margin:3rem auto;padding:0 1.25rem;
-  font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
-  color:#222;background:#fdfdfc}
-a{color:#0645ad;text-decoration:none}a:hover{text-decoration:underline}
-h1{font-size:1.35rem;font-weight:600;margin:0 0 1.5rem;letter-spacing:-.01em}
-.crumb{font-size:.85rem;color:#888;margin-bottom:.5rem}
-.crumb a{color:#888}
-.empty{color:#999;font-style:italic}
-#article{line-height:1.65}
-#article h1{font-size:1.5rem;margin:0 0 1rem}
-#article h2{font-size:1.2rem;margin:1.6rem 0 .5rem}
-#article h3{font-size:1.05rem;margin:1.2rem 0 .4rem}
-#article p{margin:0 0 .9rem}
-#article ul,#article ol{margin:0 0 .9rem;padding-left:1.5rem}
-#article ul{list-style:disc}
-#article ol{list-style:decimal}
-#article li{padding:0;margin:.2rem 0;display:list-item}
-#article blockquote{margin:0 0 .9rem;padding-left:.9rem;border-left:3px solid #ddd;color:#555}
-#article code{font:.9em/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;
-  background:#f2f2ef;padding:.1em .3em;border-radius:3px}
-#article pre.code{background:#f5f5f2;padding:.7rem .9rem;border-radius:5px;
-  overflow:auto;margin:0 0 .9rem}
-#article pre.code code{background:none;padding:0}
-#article hr{border:0;border-top:1px solid #e2e2dd;margin:1.2rem 0}
-"""
-
-
-def page_open(title, crumb=""):
-    """Opening HTML for a full-page view; the caller closes the document."""
-    return f"""<!doctype html>
-<html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{html.escape(title)}</title><style>{CSS}</style></head>
-<body>{crumb}<h1>{html.escape(title)}</h1>"""
-
-
-def crumbs(parts):
-    if not parts:
-        return ""
-    out = ['<a href="/">taxonomy</a>']
-    for i, p in enumerate(parts):
-        out.append(f'<a href="/{"".join(html.escape(x) + "/" for x in parts[: i + 1])}">'
-                   f"{html.escape(p)}</a>")
-    return f'<div class="crumb">{" / ".join(out)}</div>'
-
-
 def safe_join(rel):
     """Resolve a relative URL path inside ROOT, or None."""
     rel = rel.strip("/")
@@ -448,125 +367,21 @@ def api_tree():
     return app.response_class(json.dumps(out), mimetype="application/json")
 
 
-TREE_PAGE = """<!doctype html>
-<html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>taxonomy tree</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/jstree@3.3.16/dist/themes/default/style.min.css">
-<script src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/jstree@3.3.16/dist/jstree.min.js"></script>
-<style>
-body{max-width:46rem;margin:3rem auto;padding:0 1.25rem;
-  font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
-  color:#222;background:#fdfdfc}
-a{color:#0645ad;text-decoration:none}a:hover{text-decoration:underline}
-.crumb{font-size:.85rem;color:#888;margin-bottom:1rem}
-.crumb a{color:#888}
-#tree{font-size:.95rem}
-.jstree-default .jstree-anchor{height:auto;line-height:1.8rem}
-.jstree-default .jstree-clicked{background:#eef3fb}
-#modal{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;
-  align-items:flex-start;justify-content:center;z-index:1000;padding:2rem 1rem;
-  overflow:auto}
-#modal.open{display:flex}
-#modal .box{background:#fdfdfc;max-width:46rem;width:100%;border-radius:8px;
-  box-shadow:0 10px 40px rgba(0,0,0,.25);padding:2rem 2.25rem 2.5rem;position:relative}
-#modal .close{position:absolute;top:.6rem;right:.9rem;font-size:1.6rem;line-height:1;
-  color:#888;cursor:pointer;background:none;border:0}
-#modal .close:hover{color:#222}
-#modal .content{line-height:1.65}
-#modal .content h1{font-size:1.5rem;margin:0 0 1rem}
-#modal .content h2{font-size:1.2rem;margin:1.6rem 0 .5rem}
-#modal .content h3{font-size:1.05rem;margin:1.2rem 0 .4rem}
-#modal .content p{margin:0 0 .9rem}
-#modal .content ul,#modal .content ol{margin:0 0 .9rem;padding-left:1.5rem}
-#modal .content ul{list-style:disc}#modal .content ol{list-style:decimal}
-#modal .content li{margin:.2rem 0;display:list-item}
-#modal .content blockquote{margin:0 0 .9rem;padding-left:.9rem;border-left:3px solid #ddd;color:#555}
-#modal .content code{font:.9em/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;
-  background:#f2f2ef;padding:.1em .3em;border-radius:3px}
-#modal .content pre.code{background:#f5f5f2;padding:.7rem .9rem;border-radius:5px;overflow:auto}
-#modal .content pre.code code{background:none;padding:0}
-#modal .content hr{border:0;border-top:1px solid #e2e2dd;margin:1.2rem 0}
-#modal .content .loading{color:#999;font-style:italic}
-</style></head>
-<body>
-<div class="crumb">taxonomy</div>
-<h1 style="font-size:1.35rem;margin:0 0 1.5rem">taxonomy</h1>
-<div id="tree"></div>
-<div id="modal"><div class="box"><button class="close" aria-label="close">×</button>
-<div class="content"></div></div></div>
-<script>
-$(function(){
-  var $modal = $('#modal');
-  var $content = $modal.find('.content');
-  function closeModal(){ $modal.removeClass('open'); $content.empty(); $('body').css('overflow',''); }
-  $modal.find('.close').on('click', closeModal);
-  $modal.on('click', function (e) { if (e.target === this) closeModal(); });
-  $(document).on('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
-
-  function openArticle(href){
-    $modal.addClass('open');
-    $('body').css('overflow','hidden');
-    $content.html('<p class="loading">loading\u2026</p>');
-    var sep = href.indexOf('?') === -1 ? '?' : '&';
-    // Stream the article fragment and render it progressively.
-    fetch(href + sep + 'fragment=1')
-      .then(function (r) {
-        if (!r.body || !r.body.getReader) { return r.text().then(function (t) { $content.html(t); }); }
-        var reader = r.body.getReader();
-        var dec = new TextDecoder();
-        var started = false;
-        function pump() {
-          return reader.read().then(function (res) {
-            if (res.done) return;
-            if (!started) { $content.empty(); started = true; }
-            $content.append(dec.decode(res.value, {stream: true}));
-            return pump();
-          });
-        }
-        return pump();
-      })
-      .catch(function () { $content.html('<p>could not load article</p>'); });
-  }
-
-  $('#tree').jstree({
-    core: {
-      data: function (node, cb) {
-        // ids are URL-encoded (folder names contain spaces); jQuery re-encodes
-        // query params, so decode first.
-        var path = node.id === '#' ? '' : decodeURIComponent(node.id);
-        $.getJSON('/api/tree', {path: path}, function (data) { cb(data); });
-      },
-      check_callback: true
-    },
-    plugins: ['wholerow', 'types'],
-    types: {
-      'default': { 'icon': 'jstree-folder' },
-      'file':    { 'icon': 'jstree-file' }
-    }
-  });
-  // Handle clicks directly on the anchor so they fire on EVERY click, even when
-  // the node is already selected (jsTree skips select_node in that case).
-  $('#tree').on('click', 'a', function (e) {
-    e.preventDefault();
-    var node = $('#tree').jstree('get_node', this);
-    if (!node || !node.id) return;
-    if (node.type === 'file' && node.a_attr && node.a_attr.href) {
-      openArticle(node.a_attr.href);
-    } else {
-      $('#tree').jstree('toggle_node', this);
-    }
-  });
-});
-</script>
-</body></html>"""
-
-
 @app.route("/")
 @app.route("/tree")
 def tree_view():
-    return Response(TREE_PAGE, mimetype="text/html; charset=utf-8")
+    return render_template("tree.html")
+
+
+def crumbs(parts):
+    """Breadcrumb HTML for a list of path parts (already URL-safe segments)."""
+    if not parts:
+        return ""
+    out = ['<a href="/">taxonomy</a>']
+    for i, p in enumerate(parts):
+        out.append(f'<a href="/{"".join(html.escape(x) + "/" for x in parts[: i + 1])}">'
+                   f"{html.escape(p)}</a>")
+    return f'{" / ".join(out)}'
 
 
 @app.route("/<path:rel>")
@@ -733,7 +548,6 @@ def stream_article(abspath, rel):
     """
     parts = [p for p in rel.split("/") if p]
     title = os.path.basename(rel)[: -len(".md")]
-    raw_href = html.escape(urllib.parse.quote(request.path) + "?raw=1")
     host_url = request.host_url  # must be read inside the request context
     fragment = bool(request.args.get("fragment"))
 
@@ -741,9 +555,17 @@ def stream_article(abspath, rel):
         head = ""
         tail = ""
     else:
-        head = page_open(title, crumbs(parts[:-1])) + '<div id="article">'
-        tail = (f'</div><p class="empty"><a href="{raw_href}">raw</a></p>'
-                "</body></html>")
+        # Render the full page shell from the template, then split it around
+        # the article body placeholder so the markdown can stream into it.
+        marker = "<!--ARTICLE--><!--/ARTICLE-->"
+        shell = render_template(
+            "article.html",
+            title=title,
+            crumbs_html=crumbs(parts[:-1]),
+            article=marker,
+            raw_href=urllib.parse.quote(request.path) + "?raw=1",
+        )
+        head, tail = shell.split(marker, 1)
 
     def body():
         yield head

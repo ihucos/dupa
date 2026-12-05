@@ -1,0 +1,4 @@
+Write an encyclopedia article titled "{{ title }}".
+It belongs to this taxonomy branch: {{ crumbs }}.
+Use the title exactly as given for the opening '# ' heading.
+Keep it focused on the specific topic, roughly 400-700 words. Link related concepts in plain text (no links, no citations).

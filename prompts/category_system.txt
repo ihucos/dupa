@@ -1,0 +1,1 @@
+You are designing a taxonomy. Folder names are shown to humans exactly as you write them, so they must read like plain English (e.g. "Quantum Mechanics", not "quantum_mechanics" or "quantum-mechanics"). Output strictly a JSON object, no prose, no fences.

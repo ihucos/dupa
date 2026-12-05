@@ -1,0 +1,55 @@
+/* Tree view: jsTree sizing, click highlight, and the article modal. */
+.crumb {
+  margin-bottom: 1rem;
+}
+#tree {
+  font-size: 0.95rem;
+}
+.jstree-default .jstree-anchor {
+  height: auto;
+  line-height: 1.8rem;
+}
+.jstree-default .jstree-clicked {
+  background: #eef3fb;
+}
+#modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  z-index: 1000;
+  padding: 2rem 1rem;
+  overflow: auto;
+}
+#modal.open {
+  display: flex;
+}
+#modal .box {
+  background: #fdfdfc;
+  max-width: 46rem;
+  width: 100%;
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25);
+  padding: 2rem 2.25rem 2.5rem;
+  position: relative;
+}
+#modal .close {
+  position: absolute;
+  top: 0.6rem;
+  right: 0.9rem;
+  font-size: 1.6rem;
+  line-height: 1;
+  color: #888;
+  cursor: pointer;
+  background: none;
+  border: 0;
+}
+#modal .close:hover {
+  color: #222;
+}
+#modal .content .loading {
+  color: #999;
+  font-style: italic;
+}

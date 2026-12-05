@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block body %}
+{% if crumbs_html %}<div class="crumb">{{ crumbs_html|safe }}</div>{% endif %}
+<div id="article">{{ article|safe }}</div><p class="empty"><a href="{{ raw_href }}">raw</a></p>
+{% endblock %}

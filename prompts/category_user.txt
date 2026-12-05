@@ -1,0 +1,3 @@
+The taxonomy node "{{ crumbs }}" currently has no subtopics. Propose {{ count }} subtopics (sub-categories) that cleanly partition it, ordered from most to least fundamental.
+Return JSON: {"categories": [{"name": Title Case, "description": one short sentence}]}.
+Names are used verbatim as folder names, so they must read like plain English: Title Case words separated by single spaces, e.g. "Quantum Mechanics", "History of Mathematics". Keep short words (and, of, the, in, for) lowercase unless first. No hyphens, underscores, dots, slashes or other punctuation; 1-4 words; specific to the node (not the node's own name repeated).
