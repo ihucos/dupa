@@ -98,6 +98,15 @@ return.
 The taxonomy root has no article. `read_article("")` is rejected; use
 `list_children()` to browse from the root.
 
+## Search strategy for agents
+
+The server's `instructions` and each tool's description tell agents to be
+economical: every `list_children` / `read_article` call can trigger a slow
+model generation, so agents should work like a binary/depth-first search —
+descend along the single most promising branch and stop as soon as the answer
+is in hand — instead of breadth-first exploration or listing siblings "just in
+case".
+
 ## `list_children`
 
 Input schema:

@@ -37,12 +37,20 @@ def create_server(taxonomy: Taxonomy | None = None) -> MCPServer:
         "taxonomy",
         version=__version__,
         instructions=(
-            "Browse a taxonomy of knowledge. Start with list_children() at the "
-            "root, then pass a returned path to list_children() to go deeper, or "
-            "to read_article() to read that node's article. Like the web viewer, "
-            "both tools grow missing content lazily: list_children() may create "
-            "child nodes, and read_article() may generate the article on first "
-            "access. Generation can take a while."
+            "Browse a taxonomy of knowledge with two tools: list_children() and "
+            "read_article(). Start with list_children() at the root, then pass a "
+            "returned path to list_children() to go deeper, or to "
+            "read_article() to read that node's article.\n\n"
+            "Be economical with calls. Every call can trigger a slow model "
+            "generation, so do not breadth-first explore or list many siblings "
+            "'just in case'. Work like a binary/depth-first search: go straight "
+            "down the single most promising branch, reading a sibling's article "
+            "or listing its children only when it plausibly leads to the answer. "
+            "Aim for the shortest descent that answers the question, and stop as "
+            "soon as you have what you need.\n\n"
+            "Like the web viewer, both tools grow missing content lazily: "
+            "list_children() may create child nodes, and read_article() may "
+            "generate the article on first access. Generation can take a while."
         ),
     )
 
@@ -64,6 +72,10 @@ def create_server(taxonomy: Taxonomy | None = None) -> MCPServer:
         directories on first access. This can take a while. Returns a
         case-insensitively sorted list of taxonomy-relative child paths, each
         usable with list_children() or read_article().
+
+        Be economical: each call can trigger a slow generation. Descend along
+        the single most promising branch rather than listing many nodes "just
+        in case" (binary/depth-first search, not breadth-first).
         """
         node = resolve(path)
         taxonomy.ensure_tree_node(node, host_url)
@@ -90,6 +102,10 @@ def create_server(taxonomy: Taxonomy | None = None) -> MCPServer:
         Like the web viewer, a missing or empty article is generated on first
         access and cached in article.md. This can take a while. Returns the
         article as Markdown.
+
+        Be economical: each call can trigger a slow generation. Read only the
+        article on the branch that plausibly answers the question, and stop as
+        soon as you have what you need rather than reading many nodes.
         """
         node = resolve(path)
         if not node.rel:
