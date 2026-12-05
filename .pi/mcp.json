@@ -1,11 +1,12 @@
 {
   "mcpServers": {
     "taxonomy": {
-      "command": "env",
-      "args": [
-        "TAXONOMY_ROOT=/Users/ihucos/dupa/taxonomy",
-        "/Users/ihucos/dupa/mcp_server.py"
-      ]
+      "command": "/Users/ihucos/dupa/.venv/bin/taxonomy-mcp",
+      "timeout": 600,
+      "env": {
+        "TAXONOMY_ROOT": "/Users/ihucos/dupa/taxonomy",
+        "TAXONOMY_HOST_URL": "http://localhost"
+      }
     }
   }
 }

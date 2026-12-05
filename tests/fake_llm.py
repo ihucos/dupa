@@ -14,6 +14,10 @@ class FakeLLM:
 
     categories = ("Fake Cat",)
     titles = ("Fake Title", "fake title", "Other")
+    # Offered once the node's own titles are used up, so a node's "Other"
+    # category can get leftovers without the fake repeating itself.
+    leftover_titles = ()
+    leftover_marker = 'for the "Other" category'
     fail_on: str | None = "Break"
 
     def __init__(self) -> None:
@@ -35,6 +39,8 @@ class FakeLLM:
         self._check(user)
         self.json_calls.append((system, user))
         if "titles" in system.lower():
+            if self.leftover_marker in user:
+                return {"titles": list(self.leftover_titles)}
             return {"titles": list(self.titles)}
         return {
             "categories": [

@@ -34,11 +34,12 @@ def test_api_tree_grows_empty_node(taxonomy: Taxonomy) -> None:
 
     response = client.get("/api/tree?path=Arts")
 
-    assert _ids(response) == ["Arts/Fake Cat", "Arts/Fake Title"]
+    assert _ids(response) == ["Arts/Fake Cat", "Arts/Fake Title", "Arts/Other"]
     node = taxonomy.root / "Arts"
     assert (node / "article.md").is_file()
     assert all(
-        (node / name / "article.md").is_file() for name in ("Fake Cat", "Fake Title")
+        (node / name / "article.md").is_file()
+        for name in ("Fake Cat", "Fake Title", "Other")
     )
 
 
