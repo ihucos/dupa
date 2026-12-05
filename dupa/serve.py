@@ -1,8 +1,3 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.9"
-# dependencies = ["flask", "jinja2"]
-# ///
 """Minimal browse server for ./taxonomy.
 
 Every node is a directory. Each node has its own article.md, and may also have
@@ -14,10 +9,11 @@ Empty nodes grow child nodes on first expansion, and empty article.md files are
 generated (streamed from OpenRouter) and cached on disk. Legacy loose .md
 article nodes are no longer part of the tree model.
 
-Run directly (uv resolves flask automatically, no venv needed):
+Run it from the project environment:
 
     export OPENROUTER_API_KEY=...
-    ./serve                     # http://127.0.0.1:5000
+    uv run taxonomy-serve       # http://127.0.0.1:5000
+    uv run python -m dupa.serve # equivalent
 """
 import html
 import json
@@ -28,7 +24,7 @@ import urllib.parse
 
 from flask import Flask, Response, abort, redirect, render_template, request
 
-from taxonomy import (
+from dupa.taxonomy import (
     ROOT,
     article_path,
     ensure_article_stream,
@@ -36,11 +32,11 @@ from taxonomy import (
     visible_dirs,
 )
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = int(os.environ.get("PORT", "5000"))
 
 # Pages live in templates/ and static assets in assets/. Prompt rendering and
-# all lazy generation now live in the shared taxonomy.py module.
+# all lazy generation now live in the shared dupa/taxonomy.py module.
 app = Flask(
     __name__,
     template_folder=os.path.join(BASE, "templates"),

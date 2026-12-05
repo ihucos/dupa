@@ -1,9 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.10"
-# dependencies = ["mcp>=2.3,<3", "jinja2>=3", "flask"]
-# ///
-"""Light end-to-end tests for mcp_server.py.
+"""Light end-to-end tests for the taxonomy MCP server (dupa/mcp_server.py).
 
 Runs a real MCP client against the real server over stdio, so tool discovery,
 argument validation, and result serialisation are exercised as a client sees
@@ -12,8 +7,8 @@ by tests/fake_openrouter.py (installed via tests/sitecustomize.py on the
 server's PYTHONPATH), so nothing touches the network or the real taxonomy.
 
 Usage:
-    ./test_mcp_server.py          # quiet
-    ./test_mcp_server.py -v       # show each check
+    uv run python test_mcp_server.py          # quiet
+    uv run python test_mcp_server.py -v       # show each check
 """
 from __future__ import annotations
 
@@ -71,8 +66,8 @@ def build_tree(root: Path) -> None:
 def web_children(root: Path, path: str) -> list[str]:
     """Children as the Flask viewer's /api/tree reports them, unquoted.
 
-    Loaded from the extensionless `serve` script rather than re-implemented, so
-    this compares against the real web app.
+    Loaded from serve.py rather than re-implemented, so this compares against
+    the real web app.
     """
     global _WEB
     import importlib.machinery
@@ -85,7 +80,9 @@ def web_children(root: Path, path: str) -> list[str]:
         os.environ["TAXONOMY_ROOT"] = str(root)
         spec = importlib.util.spec_from_loader(
             "serve_under_test",
-            importlib.machinery.SourceFileLoader("serve_under_test", str(HERE / "serve")),
+            importlib.machinery.SourceFileLoader(
+                "serve_under_test", str(HERE / "dupa" / "serve.py")
+            ),
         )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -129,12 +126,8 @@ async def main() -> int:
         "MAX_ARTICLES": "2",
     }
 
-    server_file = HERE / "mcp_server.py"
-    # Use uv when available; otherwise run directly with the current interpreter.
-    if shutil.which("uv"):
-        cmd, args = "uv", ["run", "--quiet", "--script", str(server_file)]
-    else:
-        cmd, args = sys.executable, [str(server_file)]
+    # Run the server the same way a client would, as an installed entry point.
+    cmd, args = sys.executable, ["-m", "dupa"]
 
     params = StdioServerParameters(
         command=cmd, args=args, env=env, cwd=str(HERE)
@@ -171,10 +164,8 @@ def in_process_checks() -> None:
     accented names, symbol names, or a fenced JSON reply.
     """
     import re
-    import sys as _sys
 
-    _sys.path.insert(0, str(HERE))
-    import taxonomy
+    import dupa.taxonomy as taxonomy
 
     section("naming")
     # Accented letters used to be deleted, producing "G del's ..."; they must

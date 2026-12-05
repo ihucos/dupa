@@ -1,23 +1,18 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.10"
-# dependencies = ["mcp>=2.3,<3", "jinja2>=3"]
-# ///
 """MCP server for the taxonomy in ./taxonomy.
 
 The taxonomy is a tree of directories. Every node is a directory and its
-article is <node>/article.md. Both this server and the Flask viewer (`serve`)
-use the same lazy-generation logic from `taxonomy.py`: opening a node's
-children grows missing child directories, and reading an article generates it
-on first access.
+article is <node>/article.md. Both this server and the Flask viewer
+(`dupa/serve.py`) use the same lazy-generation logic from `dupa/taxonomy.py`:
+opening a node's children grows missing child directories, and reading an
+article generates it on first access.
 
 Tools:
     list_children(path="")  List the paths of a node's direct children.
     read_article(path)      Read a node's Markdown article as a string.
 
-Run over stdio (the default):
+Run over stdio (the default) from the project environment:
 
-    ./mcp_server.py
+    uv run taxonomy-mcp         # or: uv run python -m dupa
 
 Point it at another taxonomy with TAXONOMY_ROOT=/path/to/taxonomy. Set
 TAXONOMY_HOST_URL for the OpenRouter HTTP-Referer header (default:
@@ -31,7 +26,7 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-import taxonomy
+from dupa import taxonomy
 
 ROOT = Path(taxonomy.ROOT).resolve()
 HOST_URL = os.environ.get("TAXONOMY_HOST_URL", "http://localhost")
@@ -170,5 +165,10 @@ def read_article(path: str) -> str:
     return text
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Run the server over stdio (the default transport)."""
     server.run()
+
+
+if __name__ == "__main__":
+    main()

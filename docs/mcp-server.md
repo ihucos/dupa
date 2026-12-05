@@ -8,19 +8,21 @@ growing the taxonomy in `./taxonomy`. It exposes exactly two tools:
 | `list_children` | `path: string = ""` | List a node's direct child paths, growing them if needed. Returns `list[str]`. |
 | `read_article` | `path: string` | Read a node's Markdown article, generating it if needed. Returns `str`. |
 
-The server is implemented in [`mcp_server.py`](../mcp_server.py). Both it and
-the Flask viewer in [`serve`](../serve) use the shared logic in
-[`taxonomy.py`](../taxonomy.py), so prompts, naming rules, model settings,
-lazy child growth, and article generation are identical in both interfaces.
+The server is implemented in [`dupa/mcp_server.py`](../dupa/mcp_server.py).
+Both it and the Flask viewer in [`dupa/serve.py`](../dupa/serve.py) use the
+shared logic in [`dupa/taxonomy.py`](../dupa/taxonomy.py), so prompts, naming
+rules, model settings, lazy child growth, and article generation are identical
+in both interfaces.
 
 ## Run
 
 ```sh
-./mcp_server.py
+uv sync          # once, to create .venv and install dependencies
+uv run taxonomy-mcp
 ```
 
-`uv` reads the script's inline dependency metadata and starts the server with
-the MCP SDK and Jinja2. The server writes MCP protocol messages to stdout; it
+`taxonomy-mcp` (and `uv run python -m dupa`) start the server over stdio from
+the project environment. The server writes MCP protocol messages to stdout; it
 prints nothing else.
 
 Environment:
@@ -40,7 +42,7 @@ Client configuration (stdio):
 {
   "mcpServers": {
     "taxonomy": {
-      "command": "/absolute/path/to/mcp_server.py",
+      "command": "/absolute/path/to/.venv/bin/taxonomy-mcp",
       "timeout": 600,
       "env": {
         "TAXONOMY_ROOT": "/absolute/path/to/taxonomy",
@@ -72,7 +74,7 @@ access and caches it in `article.md`.
 
 ## Lazy generation
 
-Both tools use the same paths through [`taxonomy.py`](../taxonomy.py) as the web
+Both tools use the same paths through [`dupa/taxonomy.py`](../dupa/taxonomy.py) as the web
 viewer:
 
 - `list_children(path)` on a non-root node:
@@ -166,7 +168,7 @@ node not found: 'Computing and Information/Nope'
 
 ## Behaviour guarantees
 
-- **Same generation logic as the web viewer.** Both import `taxonomy.py`.
+- **Same generation logic as the web viewer.** Both import `dupa/taxonomy.py`.
 - **Lazy child growth.** `list_children` may create child directories.
 - **Lazy article generation.** `read_article` may write `article.md`.
 - **Atomic article writes.** Articles are written to a temporary file and
@@ -182,8 +184,8 @@ real server over stdio, on a temporary taxonomy. No network or API key is
 needed: `tests/fake_openrouter.py` stands in for OpenRouter.
 
 ```sh
-./test_mcp_server.py        # one line of output
-./test_mcp_server.py -v     # every check
+uv run python test_mcp_server.py        # one line of output
+uv run python test_mcp_server.py -v     # every check
 ```
 
 It covers the tool schemas, root/child listings, lazy child growth, article

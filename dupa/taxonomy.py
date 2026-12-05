@@ -13,7 +13,23 @@ import urllib.request
 
 from jinja2 import Environment
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _project_dir():
+    """Directory holding taxonomy/, prompts/ and templates/.
+
+    Normally the checkout containing this package. When the package is
+    installed, it lives in site-packages, so prefer a checkout the current
+    working directory sits in; fall back to the installed copy otherwise.
+    """
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for candidate in (here, os.getcwd()):
+        if os.path.isdir(os.path.join(candidate, "prompts")):
+            return candidate
+    return here
+
+
+BASE = _project_dir()
 ROOT = os.path.abspath(
     os.environ.get("TAXONOMY_ROOT") or os.path.join(BASE, "taxonomy")
 )
