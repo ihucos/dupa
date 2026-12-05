@@ -69,16 +69,14 @@ def test_list_children(taxonomy: Taxonomy) -> None:
         assert json.loads(text_of(result)) == ["Arts", "Computing"]
 
         result = await _call(server, "list_children", {"path": "Computing/"})
-        # Other is the catch-all category and is always listed last.
         assert json.loads(text_of(result)) == [
             "Computing/Databases",
             "Computing/Programming Languages",
-            "Computing/Other",
         ]
 
         result = await _call(server, "list_children", {"path": "Arts"})
         grown = json.loads(text_of(result))
-        assert grown == ["Arts/Fake Cat", "Arts/Fake Title", "Arts/Other"]
+        assert grown == ["Arts/Fake Cat", "Arts/Fake Title"]
         assert all(p.startswith("Arts/") for p in grown)
         assert all((taxonomy.root / p / "article.md").is_file() for p in grown)
 
@@ -125,8 +123,8 @@ def test_generation_failures(taxonomy: Taxonomy) -> None:
 
         result = await _call(server, "list_children", {"path": "Break Children"})
         assert not result.is_error
-        # Generation failed, but a node always has its Other catch-all.
-        assert json.loads(text_of(result)) == ["Break Children/Other"]
+        # Generation failed, so the node stays empty but is still listed cleanly.
+        assert json.loads(text_of(result)) == []
 
         assert await _is_rejected(server, "read_article", {"path": "Break Article"})
 

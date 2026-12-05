@@ -67,7 +67,7 @@ def test_ensure_tree_node_grows_children(taxonomy: Taxonomy) -> None:
     taxonomy.ensure_tree_node(node)
 
     names = sorted(taxonomy.child_names(node))
-    assert names == ["Fake Cat", "Fake Title", "Other"]
+    assert names == ["Fake Cat", "Fake Title"]
     assert (node.path / "article.md").is_file()
     for name in names:
         assert (node.path / name / "article.md").is_file()
@@ -92,8 +92,8 @@ def test_ensure_tree_node_swallows_generation_failures(taxonomy: Taxonomy, llm) 
 
     taxonomy.ensure_tree_node(node)
 
-    # Generated categories failed, but the catch-all category is always there.
-    assert taxonomy.child_names(node) == ["Other"]
+    # Generation failed, so the node simply stays empty.
+    assert taxonomy.child_names(node) == []
     assert (node.path / "article.md").is_file()
 
 
@@ -159,71 +159,8 @@ def test_depth_cap(taxonomy: Taxonomy) -> None:
     node = taxonomy.resolve(str(deep.relative_to(taxonomy.root)))
     taxonomy.ensure_tree_node(node)
 
-    # The deepest level stays a leaf: no categories, not even Other.
+    # The deepest level stays a leaf: no categories.
     assert taxonomy.child_names(node) == []
-
-
-def test_every_non_root_node_gets_other(taxonomy: Taxonomy, llm) -> None:
-    build_tree(taxonomy.root)
-    # A node that already had subtopics before Other existed, plus an empty one.
-    for rel in ("Computing", "Arts"):
-        taxonomy.ensure_tree_node(taxonomy.resolve(rel))
-
-        names = taxonomy.child_names(taxonomy.resolve(rel))
-        assert names[0] != "Other"  # a real category, not just the catch-all
-        assert "Other" in names
-        assert (taxonomy.root / rel / "Other/article.md").is_file()
-
-
-def test_other_is_filled_with_its_own_titles(taxonomy: Taxonomy, llm) -> None:
-    build_tree(taxonomy.root)
-    llm.leftover_titles = ("Afterlives",)
-    taxonomy.ensure_tree_node(taxonomy.resolve("Arts"))
-
-    other = taxonomy.resolve("Arts/Other")
-    assert taxonomy.child_names(other) == ["Afterlives"]
-    assert (other.path / "Afterlives/article.md").is_file()
-
-
-def test_other_is_grown_only_once(taxonomy: Taxonomy, llm) -> None:
-    build_tree(taxonomy.root)
-    node = taxonomy.resolve("Arts")
-
-    taxonomy.ensure_tree_node(node)
-    calls = len(llm.json_calls)
-    taxonomy.ensure_tree_node(node)
-
-    # Nothing is regenerated on a second visit, not even a Other whose titles
-    # were all rejected as duplicates of the parent's categories.
-    assert len(llm.json_calls) == calls
-    assert taxonomy.child_names(taxonomy.resolve("Arts/Other")) == []
-
-
-def test_other_gets_its_own_article(taxonomy: Taxonomy, llm) -> None:
-    build_tree(taxonomy.root)
-    taxonomy.ensure_tree_node(taxonomy.resolve("Arts"))
-
-    other = taxonomy.resolve("Arts/Other")
-    text = taxonomy.ensure_article(other)
-
-    assert text.startswith("# Generated")
-    # Its prompt is the generic article prompt: Other is a node like any other.
-    assert 'Write an encyclopedia article titled "Other"' in llm.article_calls[-1]
-    assert "Arts" in llm.article_calls[-1]
-
-
-def test_create_node_refuses_the_other_name(taxonomy: Taxonomy) -> None:
-    build_tree(taxonomy.root)
-    assert taxonomy.create_node(taxonomy.resolve("Computing"), "Other") is None
-
-
-def test_other_is_hidden_from_prompts(taxonomy: Taxonomy) -> None:
-    build_tree(taxonomy.root)
-    taxonomy.ensure_tree_node(taxonomy.resolve("Arts"))
-    context = taxonomy.context(taxonomy.resolve("Arts"))
-
-    assert "Other" not in context.existing
-    assert "Other" not in context.siblings
 
 
 def test_article_write_is_atomic_and_leaves_no_temp_files(

@@ -4,10 +4,6 @@ A lazily-grown taxonomy of knowledge. Every node is a directory with its own
 `article.md`; empty nodes grow child topics and articles on first access, using
 OpenRouter.
 
-Every non-root node also ends with an `Other` category: a catch-all that collects
-the subtopics the generated main categories leave out, so there is always a way
-to go deeper. It is created on first access and filled with its own titles.
-
 ## Setup
 
 This is a [uv](https://docs.astral.sh/uv/) project: `pyproject.toml` declares
@@ -85,7 +81,7 @@ and every test builds its own taxonomy in a temporary directory.
 | `dupa/markdown.py` | Streaming Markdown-to-HTML renderer. |
 | `dupa/serve.py` | Flask browser (`taxonomy-serve`). |
 | `dupa/mcp_server.py` | MCP server (`taxonomy-mcp`). |
-| `dupa/prompts/`, `dupa/templates/`, `dupa/assets/` | Packaged prompt templates (including `other_system.txt` for `Other` pages) and web UI files. |
+| `dupa/prompts/`, `dupa/templates/`, `dupa/assets/` | Packaged prompt templates and web UI files. |
 | `tests/` | Pytest suite and fake model. |
 
 ## Running without uv
