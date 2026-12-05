@@ -23,14 +23,20 @@ import threading
 import urllib.parse
 import urllib.request
 
-from flask import Flask, Response, abort, redirect, render_template, request, send_from_directory
+from flask import Flask, Response, abort, redirect, render_template, request
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "taxonomy")
 BASE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.join(BASE, "taxonomy")
 PROMPTS = os.path.join(BASE, "prompts")
+
 API = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = os.environ.get("OPENROUTER_MODEL", "deepseek/deepseek-v4.1-flash")
 PORT = int(os.environ.get("PORT", "5000"))
+
+MAX_CATEGORIES = int(os.environ.get("MAX_CATEGORIES", "12"))
+MAX_ARTICLES = int(os.environ.get("MAX_ARTICLES", "10"))
+# Depth of the deepest folder that may still grow subcategories (root = 0).
+MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "5"))
 
 # Jinja templates for pages and prompts both live in templates/ and prompts/.
 app = Flask(
@@ -38,10 +44,19 @@ app = Flask(
     template_folder=os.path.join(BASE, "templates"),
     static_folder=os.path.join(BASE, "assets"),
 )
+
+# Per-key locks serialise generation so concurrent viewers share one request.
 _locks = {}
 _locks_guard = threading.Lock()
 
 
+def _lock_for(key):
+    """Return the shared lock for `key`, creating it if needed."""
+    with _locks_guard:
+        return _locks.setdefault(key, threading.Lock())
+
+
+# ------------------------------------------------------------------- prompts
 def prompt(name, **ctx):
     """Render a prompt template from ./prompts (plain text, Jinja syntax).
 
@@ -54,99 +69,89 @@ def prompt(name, **ctx):
     return env.from_string(src).render(**ctx)
 
 
-# ---------------------------------------------------------------- generation
-def _chat_json(system, user, temperature, host_url):
-    """One non-streaming JSON-mode completion; returns the parsed object."""
-    key = os.environ.get("OPENROUTER_API_KEY")
-    if not key:
-        raise RuntimeError("OPENROUTER_API_KEY is not set")
-    body = json.dumps(
-        {
+def _crumbs(path):
+    """Human-readable breadcrumb label for a taxonomy path."""
+    return " > ".join(p for p in path.split("/") if p) or "(root)"
+
+
+# --------------------------------------------------------------- OpenRouter
+class OpenRouter:
+    """Thin wrapper around the OpenRouter chat completions API."""
+
+    @staticmethod
+    def _request(messages, temperature, host_url, stream):
+        """Build the HTTP request for a chat completion."""
+        key = os.environ.get("OPENROUTER_API_KEY")
+        if not key:
+            raise RuntimeError("OPENROUTER_API_KEY is not set")
+        payload = {
             "model": MODEL,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
+            "messages": messages,
             "temperature": temperature,
-            "response_format": {"type": "json_object"},
+            # DeepSeek V4.1 Flash is a reasoning model: by default it spends
+            # ~2000 hidden reasoning tokens before emitting any content, which
+            # shows up as 5-10s of dead air. Only enabled:false actually turns
+            # this off (effort:minimal/low and exclude:true are ignored).
             "reasoning": {"enabled": False},
             "provider": {"sort": "throughput"},
         }
-    ).encode()
-    req = urllib.request.Request(
-        API,
-        data=body,
-        headers={
+        headers = {
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
             "HTTP-Referer": host_url,
             "X-Title": "taxonomy",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=600) as r:
-        data = json.load(r)
-    text = data["choices"][0]["message"]["content"]
-    text = re.sub(r"^```(json)?|```$", "", text.strip(), flags=re.M).strip()
-    return json.loads(text)
+        }
+        if stream:
+            payload["stream"] = True
+            headers["Accept"] = "text/event-stream"
+        else:
+            payload["response_format"] = {"type": "json_object"}
+        body = json.dumps(payload).encode()
+        return urllib.request.Request(API, data=body, headers=headers)
+
+    @classmethod
+    def chat_json(cls, system, user, temperature, host_url):
+        """One non-streaming JSON-mode completion; returns the parsed object."""
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        req = cls._request(messages, temperature, host_url, stream=False)
+        with urllib.request.urlopen(req, timeout=600) as r:
+            data = json.load(r)
+        text = data["choices"][0]["message"]["content"]
+        text = re.sub(r"^```(json)?|```$", "", text.strip(), flags=re.M).strip()
+        return json.loads(text)
+
+    @classmethod
+    def stream(cls, system, user, temperature, host_url):
+        """Yield content deltas as the model streams them."""
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        req = cls._request(messages, temperature, host_url, stream=True)
+        with urllib.request.urlopen(req, timeout=600) as r:
+            for raw in r:
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                payload = line[len("data:"):].strip()
+                if payload == "[DONE]":
+                    break
+                try:
+                    data = json.loads(payload)
+                except ValueError:
+                    continue
+                for choice in data.get("choices") or []:
+                    piece = (choice.get("delta") or {}).get("content")
+                    if piece:
+                        yield piece
 
 
-def build_category_prompt(path, count):
-    sections = [p for p in path.split("/") if p]
-    crumbs = " > ".join(sections) or "(root)"
-    return prompt("category_user", crumbs=crumbs, count=count)
-
-
-def generate_categories(path, count, host_url):
-    """Ask the model for subcategory folder names for an empty node."""
-    data = _chat_json(
-        prompt("category_system"), build_category_prompt(path, count), 0.6, host_url
-    )
-    names = [c.get("name", "") for c in (data.get("categories") or [])]
-    return [n for n in (slug_dir(n) for n in names) if n][:count]
-
-
-def build_titles_prompt(path, count):
-    sections = [p for p in path.split("/") if p]
-    crumbs = " > ".join(sections) or "(root)"
-    return prompt("titles_user", crumbs=crumbs, count=count)
-
-
-_TITLE_BAD = re.compile(r'[/\\\\:*?"<>|\x00-\x1f]')
+# --------------------------------------------------------------- naming
+_TITLE_BAD = re.compile(r'[/\\:*?"<>|\x00-\x1f]')
 _TITLE_SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .,'()\-&!+]*$")
-
-
-def clean_title(t):
-    """Sanitise a model-proposed article title into a safe, tidy filename stem."""
-    t = t.replace("/", " and ").replace("\\", " ")
-    t = _TITLE_BAD.sub("", t).strip().rstrip(".")
-    t = re.sub(r"\s+", " ", t)
-    if not _TITLE_SAFE.match(t):
-        return ""
-    # Filenames are shown raw, so keep titles presentable: Title Case, no
-    # trailing spaces, no doubled punctuation.
-    t = re.sub(r"\s*([,:;])\s*", r"\1 ", t).strip()
-    t = re.sub(r"\s+([)\-])", r"\1", t)
-    t = re.sub(r"([(\-])\s+", r"\1", t)
-    if t != t.upper() and t != t.lower():
-        t = " ".join(w[:1].upper() + w[1:] for w in t.split(" "))
-    return t
-
-
-def generate_titles(path, count, host_url):
-    """Ask the model for article titles (filenames) for an empty node."""
-    data = _chat_json(prompt("titles_system"), build_titles_prompt(path, count), 0.8, host_url)
-    raw = data.get("titles") or []
-    out, seen = [], set()
-    for t in raw:
-        if not isinstance(t, str):
-            continue
-        t = clean_title(t)
-        if t and t.lower() not in seen:
-            seen.add(t.lower())
-            out.append(t)
-    return out
-
-
 _DIR_BAD = re.compile(r"[^A-Za-z0-9 ]+")
 
 _MINOR_WORDS = {
@@ -154,6 +159,28 @@ _MINOR_WORDS = {
     "nor", "of", "on", "onto", "or", "over", "per", "the", "to", "up",
     "via", "vs", "with", "within", "without",
 }
+
+
+def _title_case(text):
+    """Title-case text only when it has mixed case (all-caps/lower stay as is)."""
+    if text == text.upper() or text == text.lower():
+        return text
+    return " ".join(w[:1].upper() + w[1:] for w in text.split(" "))
+
+
+def clean_title(title):
+    """Sanitise a model-proposed article title into a safe, tidy filename stem."""
+    title = title.replace("/", " and ").replace("\\", " ")
+    title = _TITLE_BAD.sub("", title).strip().rstrip(".")
+    title = re.sub(r"\s+", " ", title)
+    if not _TITLE_SAFE.match(title):
+        return ""
+    # Filenames are shown raw, so keep titles presentable: Title Case, no
+    # trailing spaces, no doubled punctuation.
+    title = re.sub(r"\s*([,:;])\s*", r"\1 ", title).strip()
+    title = re.sub(r"\s+([)\-])", r"\1", title)
+    title = re.sub(r"([(\-])\s+", r"\1", title)
+    return _title_case(title)
 
 
 def slug_dir(name):
@@ -167,19 +194,51 @@ def slug_dir(name):
     words = name.split()
     last = len(words) - 1
     out = []
-    for i, w in enumerate(words):
-        lw = w.lower()
-        if 0 < i < last and lw in _MINOR_WORDS:
-            out.append(lw)
+    for i, word in enumerate(words):
+        lower = word.lower()
+        if 0 < i < last and lower in _MINOR_WORDS:
+            out.append(lower)
+        elif word.isupper() or word.islower():
+            out.append(word[:1].upper() + word[1:].lower())
         else:
-            out.append(w[:1].upper() + w[1:].lower() if w.isupper() or w.islower() else w)
+            out.append(word)
     return " ".join(out)
 
 
-MAX_CATEGORIES = int(os.environ.get("MAX_CATEGORIES", "12"))
-MAX_ARTICLES = int(os.environ.get("MAX_ARTICLES", "10"))
-# Depth of the deepest folder that may still grow subcategories (root = 0).
-MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "5"))
+# --------------------------------------------------------------- generation
+def generate_categories(path, count, host_url):
+    """Ask the model for subcategory folder names for an empty node."""
+    system = prompt("category_system")
+    user = prompt("category_user", crumbs=_crumbs(path), count=count)
+    data = OpenRouter.chat_json(system, user, 0.6, host_url)
+    names = [c.get("name", "") for c in (data.get("categories") or [])]
+    return [slug for slug in (slug_dir(n) for n in names) if slug][:count]
+
+
+def generate_titles(path, count, host_url):
+    """Ask the model for article titles (filenames) for an empty node."""
+    system = prompt("titles_system")
+    user = prompt("titles_user", crumbs=_crumbs(path), count=count)
+    data = OpenRouter.chat_json(system, user, 0.8, host_url)
+    titles, seen = [], set()
+    for raw in data.get("titles") or []:
+        if not isinstance(raw, str):
+            continue
+        title = clean_title(raw)
+        if title and title.lower() not in seen:
+            seen.add(title.lower())
+            titles.append(title)
+    return titles
+
+
+def has_children(abspath):
+    """True if the dir already has a subfolder or article (ignores tmp files)."""
+    for entry in os.listdir(abspath):
+        if entry.startswith("."):
+            continue
+        if os.path.isdir(os.path.join(abspath, entry)) or entry.endswith(".md"):
+            return True
+    return False
 
 
 def ensure_children(abspath, relpath, host_url):
@@ -190,11 +249,9 @@ def ensure_children(abspath, relpath, host_url):
     Subcategories stop being created at MAX_DEPTH; deeper nodes only get
     articles, so the taxonomy terminates.
     """
-    with _locks_guard:
-        lock = _locks.setdefault(abspath + "#dir", threading.Lock())
-    with lock:
+    with _lock_for(abspath + "#dir"):
         # Re-check under the lock: another request may have filled it already.
-        if any_true_child(abspath):
+        if has_children(abspath):
             return
         depth = len([p for p in relpath.split("/") if p])
         if depth < MAX_DEPTH:
@@ -207,90 +264,21 @@ def ensure_children(abspath, relpath, host_url):
             open(path, "w", encoding="utf-8").close()
 
 
-def any_true_child(abspath):
-    """True if the dir already has a subfolder or article (ignores tmp files)."""
-    for entry in os.listdir(abspath):
-        if entry.startswith("."):
-            continue
-        full = os.path.join(abspath, entry)
-        if os.path.isdir(full) or entry.endswith(".md"):
-            return True
-    return False
-
-
-def build_prompt(path, title):
-    sections = [p for p in path.split("/")[:-1] if p]
-    crumbs = " > ".join(sections) or "(root)"
-    return prompt("article_user", title=title, crumbs=crumbs)
-
-
-def generate_stream(path, title, host_url):
-    """Yield the article text chunk by chunk as OpenRouter streams it."""
-    key = os.environ.get("OPENROUTER_API_KEY")
-    if not key:
-        raise RuntimeError("OPENROUTER_API_KEY is not set")
-    body = json.dumps(
-        {
-            "model": MODEL,
-            "messages": [
-                {"role": "system", "content": prompt("article_system")},
-                {"role": "user", "content": build_prompt(path, title)},
-            ],
-            "temperature": 0.7,
-            "stream": True,
-            # DeepSeek V4.1 Flash is a reasoning model: by default it spends
-            # ~2000 hidden reasoning tokens before emitting any content, which
-            # shows up as 5-10s of dead air. Only enabled:false actually turns
-            # this off (effort:minimal/low and exclude:true are ignored).
-            "reasoning": {"enabled": False},
-            "provider": {"sort": "throughput"},
-        }
-    ).encode()
-    req = urllib.request.Request(
-        API,
-        data=body,
-        headers={
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-            "HTTP-Referer": host_url,
-            "X-Title": "taxonomy",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=600) as r:
-        for raw in r:
-            line = raw.decode("utf-8", "replace").strip()
-            if not line.startswith("data:"):
-                continue
-            payload = line[len("data:"):].strip()
-            if payload == "[DONE]":
-                break
-            try:
-                data = json.loads(payload)
-            except ValueError:
-                continue
-            for choice in data.get("choices") or []:
-                piece = (choice.get("delta") or {}).get("content")
-                if piece:
-                    yield piece
-
-
 def ensure_file_stream(abspath, relpath, host_url):
     """Generate the article for relpath on first access, yielding text as it streams.
 
     The full text is buffered here (not in the browser) so the file is only written
     once complete; concurrent viewers of the same article share the work.
     """
-    with _locks_guard:
-        lock = _locks.setdefault(abspath, threading.Lock())
-    with lock:
+    with _lock_for(abspath):
         if os.path.getsize(abspath) > 0:
             with open(abspath, encoding="utf-8") as f:
                 yield f.read()
             return
         title = os.path.splitext(os.path.basename(abspath))[0]
+        user = prompt("article_user", title=title, crumbs=_crumbs(os.path.dirname(relpath)))
         chunks = []
-        for piece in generate_stream(relpath, title, host_url):
+        for piece in OpenRouter.stream(prompt("article_system"), user, 0.7, host_url):
             chunks.append(piece)
             yield piece
         text = "".join(chunks).strip() + "\n"
@@ -328,6 +316,29 @@ def list_children(abspath):
     return dirs, files
 
 
+def _dir_node(rel, name):
+    """jsTree node for a subcategory folder."""
+    node_path = f"{rel}/{name}" if rel else name
+    return {
+        "id": urllib.parse.quote(node_path, safe="/"),
+        "text": name,
+        "type": "default",
+        "children": True,  # lazily fetched
+    }
+
+
+def _file_node(rel, name, href):
+    """jsTree node for an article file."""
+    node_path = f"{rel}/{name}" if rel else name
+    return {
+        "id": urllib.parse.quote(node_path, safe="/"),
+        "text": name,
+        "type": "file",
+        "icon": "jstree-file",
+        "a_attr": {"href": href},
+    }
+
+
 @app.route("/api/tree")
 def api_tree():
     """JSON listing of one node's children, in jsTree's lazy-load shape.
@@ -339,49 +350,37 @@ def api_tree():
     abspath = safe_join(rel)
     if abspath is None or not os.path.isdir(abspath):
         abort(404)
-    if rel != "" and not any_true_child(abspath):
+    if rel != "" and not has_children(abspath):
         try:
             ensure_children(abspath, rel, request.host_url)
         except Exception:
             pass  # fall through and show whatever exists
+
     dirs, files = list_children(abspath)
-    base = "/" + (rel + "/" if rel else "")
-    out = []
-    for d in dirs:
-        # ids are URL-encoded (names contain spaces) and decode the same way
-        # the /<path:rel> route does.
-        out.append({
-            "id": urllib.parse.quote((rel + "/" + d) if rel else d, safe="/"),
-            "text": d,
-            "type": "default",
-            "children": True,  # lazily fetched
-        })
-    for f in files:
-        out.append({
-            "id": urllib.parse.quote((rel + "/" + f) if rel else f, safe="/"),
-            "text": f,
-            "type": "file",
-            "icon": "jstree-file",
-            "a_attr": {"href": urllib.parse.quote(base + f, safe="/")},
-        })
-    return app.response_class(json.dumps(out), mimetype="application/json")
+    base = f"/{rel}/" if rel else "/"
+    nodes = [_dir_node(rel, d) for d in dirs]
+    nodes += [
+        _file_node(rel, f, urllib.parse.quote(base + f, safe="/"))
+        for f in files
+    ]
+    return app.response_class(json.dumps(nodes), mimetype="application/json")
 
 
 @app.route("/")
-@app.route("/tree")
 def tree_view():
     return render_template("tree.html")
 
 
-def crumbs(parts):
-    """Breadcrumb HTML for a list of path parts (already URL-safe segments)."""
-    if not parts:
+def crumbs(segments):
+    """Breadcrumb HTML for a list of path segments."""
+    if not segments:
         return ""
-    out = ['<a href="/">taxonomy</a>']
-    for i, p in enumerate(parts):
-        out.append(f'<a href="/{"".join(html.escape(x) + "/" for x in parts[: i + 1])}">'
-                   f"{html.escape(p)}</a>")
-    return f'{" / ".join(out)}'
+    links = ['<a href="/">taxonomy</a>']
+    trail = []
+    for segment in segments:
+        trail.append(html.escape(segment))
+        links.append(f'<a href="/{"/".join(trail)}/">{html.escape(segment)}</a>')
+    return " / ".join(links)
 
 
 @app.route("/<path:rel>")
@@ -403,141 +402,170 @@ def browse(rel):
     return stream_article(abspath, rel)
 
 
-def _inline_md(s):
-    """Render inline Markdown (code, bold, italic, links) on already-escaped text."""
-    s = html.escape(s)
-    s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
-    s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
-    s = re.sub(r"__(.+?)__", r"<strong>\1</strong>", s)
-    s = re.sub(r"(?<!\*)\*([^*]+?)\*(?!\*)", r"<em>\1</em>", s)
-    s = re.sub(r"(?<!_)_([^_]+?)_(?!_)", r"<em>\1</em>", s)
-    s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', s)
-    return s
+class Markdown:
+    """Streaming Markdown-to-HTML rendering.
 
+    Markdown is rendered one block at a time so a byte stream (e.g. a model
+    response) can be turned into HTML incrementally: each block is flushed as
+    soon as it can no longer grow.
+    """
 
-_HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
-_ULIST = re.compile(r"^\s*[-*+]\s+")
-_OLIST = re.compile(r"^\s*\d+[.)]\s+")
-_HR = re.compile(r"^\s*([-*_])\1{2,}\s*$")
-_QUOTE = re.compile(r"^\s*>\s?")
+    FENCE = "```"
 
+    _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
+    _HR = re.compile(r"^\s*([-*_])\1{2,}\s*$")
+    _QUOTE = re.compile(r"^\s*>\s?")
+    _ULIST = re.compile(r"^\s*[-*+]\s+")
+    _OLIST = re.compile(r"^\s*\d+[.)]\s+")
 
-def render_md_block(lines):
-    """Render a list of raw Markdown lines (one logical block) to HTML."""
-    if not lines:
-        return ""
-    first = lines[0]
-    # fenced code block
-    if first.lstrip().startswith("```"):
-        body = [ln for ln in lines[1:] if not ln.lstrip().startswith("```")]
-        code = html.escape("\n".join(body))
-        return f'<pre class="code"><code>{code}</code></pre>'
-    m = _HEADING.match(first)
-    if m:
-        level = len(m.group(1))
-        return f"<h{level}>{_inline_md(m.group(2).strip())}</h{level}>"
-    if _HR.match(first):
-        return "<hr>"
-    # list (unordered or ordered), possibly multi-line
-    if any(_ULIST.match(ln) for ln in lines) or any(_OLIST.match(ln) for ln in lines):
-        ordered = bool(_OLIST.match(first))
-        tag = "ol" if ordered else "ul"
-        pattern = _OLIST if ordered else _ULIST
+    # Kinds whose consecutive lines merge into a single block. Every other kind
+    # (heading, hr, fence) forms a block of its own.
+    _MERGING = {"ul", "ol", "quote", "p"}
+
+    # ---------------------------------------------------------------- inline
+    @staticmethod
+    def inline(text):
+        """Render inline Markdown (code, bold, italic, links) to HTML."""
+        text = html.escape(text)
+        text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
+        text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
+        text = re.sub(r"__(.+?)__", r"<strong>\1</strong>", text)
+        text = re.sub(r"(?<!\*)\*([^*]+?)\*(?!\*)", r"<em>\1</em>", text)
+        text = re.sub(r"(?<!_)_([^_]+?)_(?!_)", r"<em>\1</em>", text)
+        text = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
+                      r'<a href="\2">\1</a>', text)
+        return text
+
+    # ---------------------------------------------------------------- blocks
+    @classmethod
+    def _is_fence(cls, line):
+        return line.strip().startswith(cls.FENCE)
+
+    @classmethod
+    def kind(cls, line):
+        """Classify a line as the start of a block type."""
+        if cls._HEADING.match(line):
+            return "heading"
+        if cls._HR.match(line):
+            return "hr"
+        if line.strip().startswith(cls.FENCE):
+            return "fence"
+        if cls._QUOTE.match(line):
+            return "quote"
+        if cls._ULIST.match(line):
+            return "ul"
+        if cls._OLIST.match(line):
+            return "ol"
+        return "p"
+
+    @classmethod
+    def render_block(cls, lines):
+        """Render one logical block (a list of raw Markdown lines) to HTML."""
+        if not lines:
+            return ""
+        first = lines[0]
+
+        if cls._is_fence(first):
+            body = [ln for ln in lines[1:] if not cls._is_fence(ln)]
+            code = html.escape("\n".join(body))
+            return f'<pre class="code"><code>{code}</code></pre>'
+
+        heading = cls._HEADING.match(first)
+        if heading:
+            level = len(heading.group(1))
+            return f"<h{level}>{cls.inline(heading.group(2).strip())}</h{level}>"
+
+        if cls._HR.match(first):
+            return "<hr>"
+
+        if any(cls._ULIST.match(ln) or cls._OLIST.match(ln) for ln in lines):
+            ordered = bool(cls._OLIST.match(first))
+            return cls._render_list(lines, ordered=ordered)
+
+        if cls._QUOTE.match(first):
+            text = " ".join(cls._QUOTE.sub("", ln).strip() for ln in lines)
+            return f"<blockquote>{cls.inline(text)}</blockquote>"
+
+        text = " ".join(ln.strip() for ln in lines if ln.strip())
+        return f"<p>{cls.inline(text)}</p>"
+
+    @classmethod
+    def _render_list(cls, lines, ordered):
+        """Render bullet or numbered list lines, folding continuation lines."""
+        marker = cls._OLIST if ordered else cls._ULIST
         items = []
-        for ln in lines:
-            if pattern.match(ln):
-                items.append(_inline_md(pattern.sub("", ln).strip()))
-            elif items:  # continuation line
-                items[-1] += " " + _inline_md(ln.strip())
-        lis = "".join(f"<li>{it}</li>" for it in items)
-        return f"<{tag}>{lis}</{tag}>"
-    # blockquote
-    if _QUOTE.match(first):
-        text = " ".join(_QUOTE.sub("", ln).strip() for ln in lines)
-        return f"<blockquote>{_inline_md(text)}</blockquote>"
-    # paragraph
-    text = " ".join(ln.strip() for ln in lines if ln.strip())
-    return f"<p>{_inline_md(text)}</p>"
+        for line in lines:
+            if marker.match(line):
+                items.append(marker.sub("", line).strip())
+            elif items:  # continuation of the previous item
+                items[-1] += " " + line.strip()
+        entries = "".join(f"<li>{cls.inline(item)}</li>" for item in items)
+        tag = "ol" if ordered else "ul"
+        return f"<{tag}>{entries}</{tag}>"
 
+    # -------------------------------------------------------------- streaming
+    @classmethod
+    def stream(cls, gen):
+        """Turn a stream of Markdown text chunks into HTML blocks.
 
-def _block_kind(line):
-    """Classify a line as the start of a Markdown block type.
+        Complete lines are buffered into the current block; a blank line or a
+        change of block type flushes it. A fenced code block is flushed only
+        once its closing fence arrives. Any trailing partial line is flushed at
+        end of stream.
+        """
+        buffer = ""
+        block = []
+        for chunk in gen:
+            buffer += chunk
+            while "\n" in buffer:
+                line, buffer = buffer.split("\n", 1)
+                yield from cls._feed(line, block)
+        if buffer.strip():  # unterminated final line
+            yield from cls._feed(buffer, block)
+        if block:
+            yield cls.render_block(block)
 
-    Only list items and paragraph lines are meant to merge with following lines
-    of the same kind. Headings, rules and code fences are one line each, so they
-    get a unique kind per line index (pass `uid`) to force a flush each time. We
-    return coarse kinds here; callers treat them per the rules above.
-    """
-    s = line.strip()
-    if _HEADING.match(line):
-        return "heading"
-    if _HR.match(line):
-        return "hr"
-    if s.startswith("```"):
-        return "code"
-    if _QUOTE.match(line):
-        return "quote"
-    if _ULIST.match(line):
-        return "ul"
-    if _OLIST.match(line):
-        return "ol"
-    return "p"
+    @classmethod
+    def _feed(cls, line, block):
+        """Add one complete line to `block`, yielding any block it completes.
 
-
-# Kinds whose consecutive lines all belong to a single rendered block.
-_MERGEABLE = {"ul", "ol", "p", "quote"}
-
-
-def stream_md(gen):
-    """Convert a stream of Markdown text chunks into HTML block-by-block.
-
-    Complete lines are buffered into the current block; the block is flushed
-    (rendered to HTML) when a blank line or a change of block type starts. Lines
-    of the same kind (e.g. consecutive list items, wrapped paragraph text) stay
-    together. A fenced code block is flushed only once its closing fence arrives.
-    Any trailing partial block is flushed at end of stream.
-    """
-    buf = ""
-    block = []
-    kind = None
-    in_fence = False
-    for chunk in gen:
-        buf += chunk
-        while "\n" in buf:
-            line, buf = buf.split("\n", 1)
-            stripped = line.strip()
-            if in_fence:
+        Blank lines and type changes close the current block; a fenced code
+        block is closed only by its closing fence.
+        """
+        if not block:
+            if line.strip():
                 block.append(line)
-                if stripped.startswith("```"):
-                    in_fence = False
-                    yield render_md_block(block)
-                    block, kind = [], None
-                continue
-            if stripped.startswith("```"):
-                if block:
-                    yield render_md_block(block)
-                block, kind, in_fence = [line], "code", True
-                continue
-            if not stripped:  # blank line ends the current block
-                if block:
-                    yield render_md_block(block)
-                    block, kind = [], None
-                continue
-            new_kind = _block_kind(line)
-            # A new block starts when the kind changes, or when the previous
-            # kind is one-and-done (heading/hr/code) and cannot merge lines.
-            if block and (new_kind != kind or kind not in _MERGEABLE):
-                yield render_md_block(block)
-                block = []
-            kind = new_kind
+            return
+        current = cls.kind(block[0])
+        if current == "fence":
             block.append(line)
-    if buf.strip():
-        if block and (kind not in _MERGEABLE or _block_kind(buf) != kind):
-            yield render_md_block(block)
-            block = []
-        block.append(buf)
-    if block:
-        yield render_md_block(block)
+            if cls._is_fence(line):
+                yield cls.render_block(block)
+                block.clear()
+            return
+        kind = cls.kind(line)
+        if not line.strip() or kind != current or current not in cls._MERGING:
+            yield cls.render_block(block)
+            block.clear()
+            if line.strip():
+                block.append(line)
+            return
+        block.append(line)
+
+
+MARKER = "<!--ARTICLE--><!--/ARTICLE-->"
+
+
+def _page_shell(title, crumbs_html, raw_href):
+    """Render the article page, split around the streamed body placeholder."""
+    shell = render_template(
+        "article.html",
+        title=title,
+        crumbs_html=crumbs_html,
+        article=MARKER,
+        raw_href=raw_href,
+    )
+    return shell.split(MARKER, 1)
 
 
 def stream_article(abspath, rel):
@@ -546,36 +574,28 @@ def stream_article(abspath, rel):
     With ?fragment=1 only the article HTML fragment is streamed (used by the
     tree-view modal to render progressively); otherwise a full page is returned.
     """
-    parts = [p for p in rel.split("/") if p]
     title = os.path.basename(rel)[: -len(".md")]
     host_url = request.host_url  # must be read inside the request context
-    fragment = bool(request.args.get("fragment"))
 
-    if fragment:
-        head = ""
-        tail = ""
+    if request.args.get("fragment"):
+        head, tail = "", ""
     else:
-        # Render the full page shell from the template, then split it around
-        # the article body placeholder so the markdown can stream into it.
-        marker = "<!--ARTICLE--><!--/ARTICLE-->"
-        shell = render_template(
-            "article.html",
-            title=title,
-            crumbs_html=crumbs(parts[:-1]),
-            article=marker,
-            raw_href=urllib.parse.quote(request.path) + "?raw=1",
+        # Render the page shell, then stream the body between its two halves.
+        segments = [p for p in rel.split("/") if p]
+        head, tail = _page_shell(
+            title,
+            crumbs(segments[:-1]),
+            urllib.parse.quote(request.path) + "?raw=1",
         )
-        head, tail = shell.split(marker, 1)
 
     def body():
         yield head
         try:
-            for out in stream_md(ensure_file_stream(abspath, rel, host_url)):
-                yield out
+            yield from Markdown.stream(ensure_file_stream(abspath, rel, host_url))
         except Exception as e:  # surface the failure, don't truncate silently
             name = html.escape(type(e).__name__)
-            msg = html.escape(str(e))
-            yield f"<p>[generation failed: {name}: {msg}]</p>"
+            message = html.escape(str(e))
+            yield f"<p>[generation failed: {name}: {message}]</p>"
         yield tail
 
     return Response(
