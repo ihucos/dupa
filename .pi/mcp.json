@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "taxonomy": {
+      "command": "env",
+      "args": [
+        "TAXONOMY_ROOT=/Users/ihucos/dupa/taxonomy",
+        "/Users/ihucos/dupa/mcp_server.py"
+      ]
+    }
+  }
+}
