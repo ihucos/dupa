@@ -14,6 +14,12 @@ dependencies = [
 taxonomy-serve = "dupa.serve:main"
 taxonomy-mcp = "dupa.mcp_server:main"
 
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -22,4 +28,12 @@ build-backend = "hatchling.build"
 packages = ["dupa"]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 python_files = ["test_*.py"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]

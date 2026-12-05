@@ -33,6 +33,9 @@ Environment:
 | `TAXONOMY_HOST_URL` | `http://localhost` | Sent as OpenRouter's `HTTP-Referer`. |
 | `OPENROUTER_API_KEY` | — | Required when generation runs. |
 | `OPENROUTER_MODEL` | `deepseek/deepseek-v4.1-flash` | Model used for generation. |
+| `OPENROUTER_API_URL` | OpenRouter chat completions | API endpoint. |
+| `OPENROUTER_TIMEOUT` | `600` | Request timeout in seconds. |
+| `OPENROUTER_RETRIES` | `2` | Retries for transient failures. |
 | `MAX_CATEGORIES` / `MAX_ARTICLES` / `MAX_DEPTH` | `14` / `30` / `6` | Same limits as `serve`. |
 | `CATEGORY_TEMPERATURE` / `TITLES_TEMPERATURE` / `ARTICLE_TEMPERATURE` | `0.4` / `0.5` / `0.7` | Same generation temperatures as `serve`. |
 
@@ -179,19 +182,17 @@ node not found: 'Computing and Information/Nope'
 
 ## Tests
 
-[`test_mcp_server.py`](../test_mcp_server.py) runs a real MCP client against the
-real server over stdio, on a temporary taxonomy. No network or API key is
-needed: `tests/fake_openrouter.py` stands in for OpenRouter.
-
 ```sh
-uv run python test_mcp_server.py        # one line of output
-uv run python test_mcp_server.py -v     # every check
+uv sync --group dev
+uv run pytest
 ```
 
-It covers the tool schemas, root/child listings, lazy child growth, article
-generation and caching, generation failures, the depth cap, path validation,
-and symlink escapes. It also asserts that `list_children` returns the same
-children as the web tree's `/api/tree` for the same node.
+No network or API key is needed: `tests/fake_llm.py` stands in for OpenRouter
+and every test builds its taxonomy in a temporary directory. The MCP tests use
+the server object directly, covering tool schemas, root/child listings, lazy
+child growth, article generation and caching, generation failures, path
+validation, and symlink escapes. A parity test asserts that `list_children`
+returns the same children as the web tree's `/api/tree`.
 
 ## Quick manual check
 

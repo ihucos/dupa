@@ -48,6 +48,9 @@ configuration.
 |---|---|---|
 | `OPENROUTER_API_KEY` | — | Required when articles or child topics are generated. |
 | `OPENROUTER_MODEL` | `deepseek/deepseek-v4.1-flash` | Model used for generation. |
+| `OPENROUTER_API_URL` | OpenRouter chat completions | API endpoint. |
+| `OPENROUTER_TIMEOUT` | `600` | Request timeout in seconds. |
+| `OPENROUTER_RETRIES` | `2` | Retries for transient network/HTTP failures. |
 | `TAXONOMY_ROOT` | `<repo>/taxonomy` | Root directory of the taxonomy. |
 | `TAXONOMY_HOST_URL` | `http://localhost` | Sent as OpenRouter's `HTTP-Referer`. |
 | `PORT` | `5000` | Port for `taxonomy-serve`. |
@@ -57,24 +60,29 @@ configuration.
 ## Tests
 
 ```sh
-uv run python test_mcp_server.py        # summary only
-uv run python test_mcp_server.py -v     # every check
+uv sync --group dev
+uv run pytest
+uv run ruff check dupa tests
 ```
 
-No network or API key is needed: `tests/fake_openrouter.py` stands in for
-OpenRouter.
+No network or API key is needed: `tests/fake_llm.py` stands in for OpenRouter,
+and every test builds its own taxonomy in a temporary directory.
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
 | `taxonomy/` | The taxonomy data: directories and `article.md` files. |
-| `dupa/taxonomy.py` | Shared tree logic, prompts, and OpenRouter access. |
+| `dupa/config.py` | Environment parsing and runtime configuration. |
+| `dupa/taxonomy.py` | `Taxonomy` core: node paths, lazy growth, article generation. |
+| `dupa/llm.py` | OpenRouter client behind a small injectable interface. |
+| `dupa/naming.py` | Folder-name sanitising and duplicate detection. |
+| `dupa/prompts.py` | Prompt template loading and rendering. |
+| `dupa/markdown.py` | Streaming Markdown-to-HTML renderer. |
 | `dupa/serve.py` | Flask browser (`taxonomy-serve`). |
 | `dupa/mcp_server.py` | MCP server (`taxonomy-mcp`). |
-| `prompts/`, `templates/`, `assets/` | Prompt templates and web UI files. |
-| `tests/` | Test doubles (fake OpenRouter, `sitecustomize` hook). |
-| `.gen_articles.py` | Standalone utility that prefills articles with the DeepSeek API (`DEEPSEEK_API_KEY`); not part of the package. |
+| `dupa/prompts/`, `dupa/templates/`, `dupa/assets/` | Packaged prompt templates and web UI files. |
+| `tests/` | Pytest suite and fake model. |
 
 ## Running without uv
 
@@ -86,5 +94,6 @@ After `uv sync`, the scripts work from the project environment directly:
 ```
 
 Any other environment works too, as long as the dependencies from
-`pyproject.toml` are installed and the command is run from the repository root
-(so `taxonomy/`, `prompts/`, `templates/`, and `assets/` resolve).
+`pyproject.toml` are installed. Prompts, templates, and static assets are part
+of the installed package. The default taxonomy root is resolved from the
+checkout; when running from elsewhere, set `TAXONOMY_ROOT`.
