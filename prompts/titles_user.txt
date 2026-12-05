@@ -1,3 +1,22 @@
-The taxonomy node "{{ crumbs }}" has no articles yet. Produce {{ count }} encyclopedia article titles about topics that belong in this exact node and its parent context.
-Rules: each title is used verbatim as a filename, so it must read well as plain text: Title Case with spaces between words, 1-8 words, no snake_case/kebab-case, no slashes, dots, colons, question marks or file extensions; concrete and specific; disambiguate ambiguous names in parentheses like "Mercury (Planet)"; do not repeat the node's own name; no duplicates.
-Return JSON: {"titles": ["Title One", "Title Two", ...]}.
+The taxonomy node "{{ crumbs }}" has no articles yet. Produce exactly {{ count }} encyclopedia article titles about specific topics that belong in this node.
+
+Context you must respect:
+- Folder names at this level (do not reuse as titles): {{ siblings }}
+- Names already present in this node (do not reuse): {{ avoid }}
+- Existing top-level categories (do not reuse as whole titles): {{ roots }}
+
+Before answering, silently identify what kind of node this is, then use the matching article slots from your instructions: a discipline needs concepts, theories, methods, people, works and applications; a person needs life, works, ideas and legacy; a place needs geography, history, politics, economy and culture; an event needs causes, actors, course and consequences; a work needs creation, content, themes, reception and influence; a concept needs definition, properties, types, evidence, applications and debates; and so on.
+
+If the node is broad, reach the full count by adding historical episodes, key people, landmark works, methods, applications, examples and debates. Keep every title specific; never pad with vague meta titles or filler.
+
+Rules for every title:
+- Specific and article-sized, not a broad subfield or folder name.
+- Title Case, 1-8 words, plain English with single spaces.
+- Safe as a filename: no slashes, backslashes, colons, semicolons, question marks, asterisks, quotes, angle brackets, pipes or extensions.
+- Disambiguate ambiguous names in parentheses, e.g. "Mercury (Planet)".
+- Do not repeat the node's own name or an ancestor's name as the whole title.
+- No duplicates, near-duplicates or vague meta titles such as "Introduction" or "Overview".
+- Enduring and encyclopedic, not news, brands or fleeting trends.
+
+Return only JSON in this exact shape:
+{"titles": ["Title One", "Title Two"]}

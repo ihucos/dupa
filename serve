@@ -33,10 +33,14 @@ API = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = os.environ.get("OPENROUTER_MODEL", "deepseek/deepseek-v4.1-flash")
 PORT = int(os.environ.get("PORT", "5000"))
 
-MAX_CATEGORIES = int(os.environ.get("MAX_CATEGORIES", "12"))
-MAX_ARTICLES = int(os.environ.get("MAX_ARTICLES", "10"))
+MAX_CATEGORIES = int(os.environ.get("MAX_CATEGORIES", "14"))
+MAX_ARTICLES = int(os.environ.get("MAX_ARTICLES", "30"))
 # Depth of the deepest folder that may still grow subcategories (root = 0).
 MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "5"))
+
+CATEGORY_TEMPERATURE = float(os.environ.get("CATEGORY_TEMPERATURE", "0.4"))
+TITLES_TEMPERATURE = float(os.environ.get("TITLES_TEMPERATURE", "0.5"))
+ARTICLE_TEMPERATURE = float(os.environ.get("ARTICLE_TEMPERATURE", "0.7"))
 
 # Jinja templates for pages and prompts both live in templates/ and prompts/.
 app = Flask(
@@ -160,6 +164,17 @@ _MINOR_WORDS = {
     "via", "vs", "with", "within", "without",
 }
 
+# Generic names that add no structure and should never become folders or articles.
+_CATEGORY_STOP = {
+    "other", "miscellaneous", "misc", "general", "introduction", "overview",
+    "topics", "related", "related topics", "various", "notable examples",
+    "other topics", "everything else", "remaining topics",
+}
+_TITLE_STOP = {
+    "introduction", "overview", "summary", "further reading", "references",
+    "external links", "see also", "notes", "bibliography",
+}
+
 
 def _title_case(text):
     """Title-case text only when it has mixed case (all-caps/lower stay as is)."""
@@ -206,28 +221,138 @@ def slug_dir(name):
 
 
 # --------------------------------------------------------------- generation
-def generate_categories(path, count, host_url):
-    """Ask the model for subcategory folder names for an empty node."""
+def _join_names(names):
+    """Render a list of names for a prompt, or '(none)' when empty."""
+    return ", ".join(sorted((n for n in names if n), key=str.lower)) or "(none)"
+
+
+def visible_dirs(abspath):
+    """Names of non-hidden subdirectories of a folder."""
+    return [
+        d for d in os.listdir(abspath)
+        if not d.startswith(".") and os.path.isdir(os.path.join(abspath, d))
+    ]
+
+
+def visible_article_titles(abspath):
+    """Filename stems of non-hidden Markdown articles in a folder."""
+    return [
+        os.path.splitext(f)[0]
+        for f in os.listdir(abspath)
+        if f.endswith(".md") and not f.startswith(".") and os.path.isfile(os.path.join(abspath, f))
+    ]
+
+
+def sibling_names(relpath):
+    """Names of the folders sitting beside `relpath` in its parent."""
+    parent = os.path.dirname(relpath)
+    parent_abs = os.path.join(ROOT, parent) if parent else ROOT
+    if not os.path.isdir(parent_abs):
+        return []
+    return visible_dirs(parent_abs)
+
+
+def top_level_names():
+    """Names of the existing top-level taxonomy folders."""
+    return visible_dirs(ROOT) if os.path.isdir(ROOT) else []
+
+
+def _category_proposals(data):
+    """Extract usable category proposals from a model JSON response."""
+    out = []
+    for item in data.get("categories") or []:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        description = item.get("description") or ""
+        if isinstance(name, str) and name.strip():
+            out.append({
+                "name": name.strip(),
+                "description": str(description).strip(),
+            })
+    return out
+
+
+def generate_categories(path, count, host_url, siblings=(), existing=(), roots=()):
+    """Ask the model to draft categories, then have it edit the draft into a final set.
+
+    Querying more candidates than needed gives the editor room to merge weak or
+    overlapping proposals instead of padding the final response with filler.
+    """
+    draft_count = count + max(4, count // 3)
     system = prompt("category_system")
-    user = prompt("category_user", crumbs=_crumbs(path), count=count)
-    data = OpenRouter.chat_json(system, user, 0.6, host_url)
-    names = [c.get("name", "") for c in (data.get("categories") or [])]
-    return [slug for slug in (slug_dir(n) for n in names) if slug][:count]
+    user = prompt(
+        "category_user",
+        crumbs=_crumbs(path),
+        count=draft_count,
+        siblings=_join_names(siblings),
+        existing=_join_names(existing),
+        roots=_join_names(roots),
+    )
+    draft_data = OpenRouter.chat_json(system, user, CATEGORY_TEMPERATURE, host_url)
+    draft = _category_proposals(draft_data)
+    if not draft:
+        return []
+
+    refine_system = prompt("category_refine_system")
+    refine_user = prompt(
+        "category_refine_user",
+        crumbs=_crumbs(path),
+        count=count,
+        siblings=_join_names(siblings),
+        existing=_join_names(existing),
+        roots=_join_names(roots),
+        candidates=json.dumps(draft, ensure_ascii=False, indent=2),
+    )
+    final_data = OpenRouter.chat_json(
+        refine_system, refine_user, CATEGORY_TEMPERATURE, host_url,
+    )
+    names = [c.get("name", "") for c in _category_proposals(final_data)]
+    if not names:  # editor returned nothing usable; keep the best draft names
+        names = [c["name"] for c in draft]
+
+    blocked = {n.casefold() for n in (*siblings, *existing, *roots)}
+    blocked |= _CATEGORY_STOP
+    out, seen = [], set()
+    for raw in names:
+        slug = slug_dir(raw) if isinstance(raw, str) else ""
+        key = slug.casefold()
+        if not slug or key in seen or key in blocked:
+            continue
+        seen.add(key)
+        out.append(slug)
+        if len(out) == count:
+            break
+    return out
 
 
-def generate_titles(path, count, host_url):
+def generate_titles(path, count, host_url, avoid=(), siblings=(), roots=()):
     """Ask the model for article titles (filenames) for an empty node."""
     system = prompt("titles_system")
-    user = prompt("titles_user", crumbs=_crumbs(path), count=count)
-    data = OpenRouter.chat_json(system, user, 0.8, host_url)
+    user = prompt(
+        "titles_user",
+        crumbs=_crumbs(path),
+        count=count,
+        avoid=_join_names(avoid),
+        siblings=_join_names(siblings),
+        roots=_join_names(roots),
+    )
+    data = OpenRouter.chat_json(system, user, TITLES_TEMPERATURE, host_url)
+    blocked = {n.casefold() for n in (*avoid, *siblings, *roots)}
+    blocked |= _TITLE_STOP
+    node = os.path.basename(path).casefold()
     titles, seen = [], set()
     for raw in data.get("titles") or []:
         if not isinstance(raw, str):
             continue
         title = clean_title(raw)
-        if title and title.lower() not in seen:
-            seen.add(title.lower())
-            titles.append(title)
+        key = title.casefold()
+        if not title or key in seen or key in blocked or key == node:
+            continue
+        seen.add(key)
+        titles.append(title)
+        if len(titles) == count:
+            break
     return titles
 
 
@@ -254,10 +379,23 @@ def ensure_children(abspath, relpath, host_url):
         if has_children(abspath):
             return
         depth = len([p for p in relpath.split("/") if p])
+        siblings = sibling_names(relpath)
+        roots = top_level_names()
+        existing_dirs = visible_dirs(abspath)
+        existing_titles = visible_article_titles(abspath)
+        created_dirs = []
         if depth < MAX_DEPTH:
-            for name in generate_categories(relpath, MAX_CATEGORIES, host_url):
+            for name in generate_categories(
+                relpath, MAX_CATEGORIES, host_url,
+                siblings=siblings, existing=existing_dirs, roots=roots,
+            ):
                 os.makedirs(os.path.join(abspath, name), exist_ok=True)
-        for title in generate_titles(relpath, MAX_ARTICLES, host_url):
+                created_dirs.append(name)
+        avoid = [*existing_dirs, *created_dirs, *existing_titles]
+        for title in generate_titles(
+            relpath, MAX_ARTICLES, host_url,
+            avoid=avoid, siblings=siblings, roots=roots,
+        ):
             path = os.path.join(abspath, title + ".md")
             if len(os.path.basename(path).encode()) > 255 or os.path.exists(path):
                 continue
@@ -278,7 +416,7 @@ def ensure_file_stream(abspath, relpath, host_url):
         title = os.path.splitext(os.path.basename(abspath))[0]
         user = prompt("article_user", title=title, crumbs=_crumbs(os.path.dirname(relpath)))
         chunks = []
-        for piece in OpenRouter.stream(prompt("article_system"), user, 0.7, host_url):
+        for piece in OpenRouter.stream(prompt("article_system"), user, ARTICLE_TEMPERATURE, host_url):
             chunks.append(piece)
             yield piece
         text = "".join(chunks).strip() + "\n"
