@@ -8,25 +8,19 @@
 .jstree-default .jstree-anchor {
   height: auto;
   line-height: 1.8rem;
+  cursor: pointer;
 }
 .jstree-default .jstree-clicked {
   background: #eef3fb;
 }
-/* Small per-row link that opens the node's own article. */
-.node-article {
-  margin-left: 0.5rem;
-  font-size: 0.78rem;
-  color: #7a8699;
-  border: 1px solid #d5dbe6;
-  border-radius: 3px;
-  padding: 0 0.3rem;
-  white-space: nowrap;
-  cursor: pointer;
+/* No icons at all: nodes are just a disclosure arrow plus a clickable name.
+   The arrow itself is left alone so it keeps the theme's open/closed sprite. */
+.jstree-default .jstree-themeicon,
+.jstree-default .jstree-themeicon-custom {
+  display: none;
 }
-.node-article:hover {
-  color: #1f4c8f;
-  border-color: #9db4d6;
-  background: #f4f7fc;
+.jstree-default .jstree-ocl {
+  cursor: pointer;
 }
 #modal {
   position: fixed;

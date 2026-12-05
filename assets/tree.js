@@ -46,25 +46,23 @@ $(function () {
         var path = node.id === '#' ? '' : decodeURIComponent(node.id);
         $.getJSON('/api/tree', {path: path}, function (data) { cb(data); });
       },
-      check_callback: true
+      check_callback: true,
+      // Re-clicking the same name must reopen its article in the modal.
+      allow_reselect: true
     },
-    plugins: ['wholerow', 'types'],
-    types: {
-      'node': { 'icon': 'jstree-folder' }
-    }
+    // No icons: the theme's folder/file icons are stripped in tree.css, and
+    // only the disclosure arrow remains.
+    plugins: ['wholerow']
   });
 
-  // Clicking a node name expands or collapses it, growing its children the
-  // first time. Each row also carries a small "article" link (see api_tree),
-  // which opens that node's own article in the modal.
-  $('#tree').on('click', 'a', function (e) {
+  // The disclosure arrow on the left expands / collapses a node (jsTree's own
+  // .jstree-ocl handler), growing its children the first time. Clicking the
+  // name opens that node's own article in the modal, leaving the tree
+  // untouched. The root is clickable too, so # anchors are ignored here.
+  $('#tree').on('click', '.jstree-anchor', function (e) {
+    var node = $('#tree').jstree('get_node', this);
+    if (!node || !node.id) return; // root: no article of its own
     e.preventDefault();
-    if ($(e.target).hasClass('node-article')) return; // handled below
-    $('#tree').jstree('toggle_node', this);
-  });
-  $('#tree').on('click', '.node-article', function (e) {
-    e.preventDefault();
-    e.stopPropagation();
-    openArticle($(this).attr('data-href'));
+    openArticle('/' + node.id + '/');
   });
 });

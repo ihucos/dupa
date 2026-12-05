@@ -40,8 +40,9 @@ PORT = int(os.environ.get("PORT", "5000"))
 
 MAX_CATEGORIES = int(os.environ.get("MAX_CATEGORIES", "14"))
 MAX_ARTICLES = int(os.environ.get("MAX_ARTICLES", "30"))
-# Depth of the deepest folder that may still grow subcategories (root = 0).
-MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "5"))
+# Maximum number of nesting levels below the root (root = 0). A node at this
+# level never gets children, so the taxonomy terminates at this depth.
+MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "6"))
 
 CATEGORY_TEMPERATURE = float(os.environ.get("CATEGORY_TEMPERATURE", "0.4"))
 TITLES_TEMPERATURE = float(os.environ.get("TITLES_TEMPERATURE", "0.5"))
@@ -401,16 +402,17 @@ def ensure_children(abspath, relpath, host_url):
         if has_children(abspath):
             return
         depth = len([p for p in relpath.split("/") if p])
+        if depth >= MAX_DEPTH:
+            return  # hard cap: the deepest node stays a leaf
         siblings = sibling_names(relpath)
         roots = top_level_names()
         existing = visible_dirs(abspath)
         summary = article_summary(abspath)
-        if depth < MAX_DEPTH:
-            for name in generate_categories(
-                relpath, MAX_CATEGORIES, host_url,
-                siblings=siblings, existing=existing, roots=roots, summary=summary,
-            ):
-                create_node(abspath, name)
+        for name in generate_categories(
+            relpath, MAX_CATEGORIES, host_url,
+            siblings=siblings, existing=existing, roots=roots, summary=summary,
+        ):
+            create_node(abspath, name)
         avoid = [*existing, *visible_dirs(abspath)]
         for title in generate_titles(
             relpath, MAX_ARTICLES, host_url,
@@ -468,29 +470,21 @@ def safe_join(rel):
     return abspath
 
 
-def _dir_node(rel, name, parent_abs):
+def _dir_node(rel, name):
     """jsTree node for a child concept.
 
-    Every node can be expanded: its children are fetched lazily, and an empty
-    node grows some on first expansion. The name expands the node; the small
-    "article" link in the same row opens the node's own article in the modal,
-    so the article and the children are separately reachable.
+    Nodes carry no icon: the disclosure arrow on the left is the only chrome,
+    and clicking it expands the node. Clicking the name opens that node's own
+    article in the modal (see tree.js), so the article and the children are
+    separately reachable.
     """
     node_path = f"{rel}/{name}" if rel else name
-    node_href = "/" + urllib.parse.quote(node_path, safe="/") + "/"
-    child_abs = os.path.join(parent_abs, name)
-    node = {
+    return {
         "id": urllib.parse.quote(node_path, safe="/"),
-        "text": (
-            html.escape(name)
-            + ' <span class="node-article" title="open article" data-href="'
-            + html.escape(node_href) + '">article</span>'
-        ),
+        "text": name,
         "type": "node",
         "children": True,  # lazily fetched; emptiness is decided by the server
-        "icon": "jstree-folder" if has_children(child_abs) else "jstree-file",
     }
-    return node
 
 
 @app.route("/api/tree")
@@ -515,7 +509,7 @@ def api_tree():
                 pass  # fall through and show whatever exists
 
     dirs = sorted(visible_dirs(abspath), key=str.lower)
-    nodes = [_dir_node(rel, d, abspath) for d in dirs]
+    nodes = [_dir_node(rel, d) for d in dirs]
     return app.response_class(json.dumps(nodes), mimetype="application/json")
 
 
