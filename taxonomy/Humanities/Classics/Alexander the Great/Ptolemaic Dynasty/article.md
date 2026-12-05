@@ -1,0 +1,45 @@
+# Ptolemaic Dynasty
+
+The Ptolemaic Dynasty was the Macedonian Greek royal house that ruled Egypt from the death of Alexander the Great in 323 BCE until the Roman annexation of Egypt in 30 BCE, making it the longest-lasting of the successor kingdoms carved from Alexander's empire. Its significance is difficult to overstate: the Ptolemies fused Greek and Egyptian traditions into a durable hybrid state, made Alexandria the intellectual capital of the Mediterranean world, and produced one of antiquity's most famous rulers, Cleopatra VII, whose defeat by Rome ended both the dynasty and Egyptian independence for centuries.
+
+## Origins and Context
+
+When Alexander the Great died at Babylon, he left no viable heir, and his generals — the *Diadochi*, or "successors" — fought a series of wars over his conquests. Ptolemy, son of Lagos, one of Alexander's most trusted companions and bodyguards, secured the wealthy and defensible province of Egypt for himself. He defended it against rival claimants, notably in the wars that followed, and in 305/304 BCE formally assumed the title of king (*basileus*), founding a dynasty that would bear his name.
+
+The Ptolemies were not the only successor power. The Seleucids dominated Syria and much of the former Persian Empire, and the Antigonids controlled Macedon and Greece. Egypt under the Ptolemies was distinguished by its extraordinary agricultural wealth, its long-established bureaucratic tradition, and its position astride Mediterranean trade routes. These advantages made the dynasty rich and, for a time, the strongest of the Hellenistic kingdoms.
+
+## The Nature of Ptolemaic Rule
+
+Ptolemaic kingship rested on a deliberate double identity. To Greek-speaking subjects and the wider Mediterranean, the Ptolemies presented themselves as Hellenistic monarchs in the tradition of Alexander, patrons of Greek culture and participants in the diplomatic and military games of the Greek world. To Egyptians, they ruled as pharaohs, adopting traditional titles, Egyptian royal iconography, and the religious obligations of kingship. This dual presentation was not mere decoration; it was a governing strategy that allowed a relatively small Greek and Macedonian elite to rule a much larger Egyptian population.
+
+The state was highly centralised. The king stood at the apex of an elaborate administration staffed largely by Greeks but drawing on Egyptian practice, with officials overseeing agriculture, taxation, monopolies and the great royal granaries. The economy was tightly managed: the crown controlled key commodities such as grain, oil and papyrus, and taxation reached into nearly every aspect of production. Royal revenue funded the army, the navy, the court and the lavish building projects that advertised Ptolemaic power.
+
+## The Royal House and Succession
+
+The dynasty is conventionally numbered from Ptolemy I Soter ("Saviour") through to Cleopatra VII, though the numbering masks a tangled reality. Ptolemaic succession was frequently violent: co-regencies, disputed claims, assassinations and civil wars between siblings and factions recur throughout the dynasty's history. A distinctive feature was the prominent role of royal women. Ptolemy II Philadelphus married his sister Arsinoe II, initiating a practice of sibling marriage that became a hallmark of the dynasty and was justified in terms of divine precedent. Queens such as Berenice II and later Cleopatra VII exercised real political and military power, unusual by the standards of most ancient monarchies.
+
+The most consequential rulers include Ptolemy I, the founder and patron of early Alexandrian scholarship; Ptolemy II Philadelphus, under whom the dynasty reached its cultural and economic height; Ptolemy III Euergetes, whose reign marked the peak of Ptolemaic military reach abroad; and Ptolemy VI Philometor, whose troubled reign saw repeated foreign intervention. The final century was dominated by internal strife, dependence on Rome, and the political manoeuvres of Cleopatra VII.
+
+## Alexandria and the Instruments of Power
+
+The dynasty's capital, Alexandria, was its greatest creation and the clearest expression of its ambitions. Founded by Alexander and developed by the Ptolemies, it became a cosmopolitan port city and the seat of the court. Two institutions above all gave it lasting fame: the Library, which sought to collect the written knowledge of the Greek world, and the Museum, a research institution where scholars were supported by royal patronage. Together they attracted figures such as the geographer Eratosthenes and the mathematicians and astronomers associated with Alexandrian science. This intellectual programme was itself an instrument of royal prestige, advertising the Ptolemies as heirs to Greek civilisation.
+
+Power also rested on military and economic foundations. The Ptolemies maintained a substantial army and a powerful navy, recruited both Greek and Macedonian settlers and mercenary forces, and used their fleet to project influence across the Aegean and eastern Mediterranean. Control of Cyprus, parts of the Levantine coast, and territories in Asia Minor and the Aegean gave the kingdom a reach far beyond the Nile Valley. At home, land grants to soldiers and settlers — especially in the Fayum — tied a Greek military class to the crown and transformed local agriculture.
+
+## Religion, Culture and Society
+
+Religion was central to Ptolemaic legitimacy. The dynasty promoted the cult of Serapis, a synthetic deity combining Greek and Egyptian elements, which served as a shared focus of worship for the mixed population. At the same time, the Ptolemies lavished resources on traditional Egyptian temples, respected Egyptian priesthoods, and adopted Egyptian royal ritual. Rulers were themselves worshipped, first as deceased and later as living gods, through the ruler cult that linked royal power to divine sanction.
+
+Society under the Ptolemies was plural rather than uniform. Greeks, Egyptians, Jews and others lived under overlapping legal systems, with Greek courts applying Greek law and Egyptian courts applying Egyptian law, and a body of royal legislation cutting across both. The result was a complex, sometimes awkward coexistence. Alexandria's Jewish community, for instance, was large and influential, and the translation of the Hebrew scriptures into Greek — the Septuagint — is traditionally associated with it. Yet ethnic distinctions carried real consequences for status and taxation, and the Greek elite generally enjoyed privileges Egyptians did not.
+
+## Decline and Roman Annexation
+
+Ptolemaic decline was gradual and driven by several interlocking pressures. Dynastic infighting repeatedly weakened the throne and invited foreign interference. The rise of Rome as the dominant Mediterranean power reduced the kingdom to a client state, its kings increasingly dependent on Roman goodwill. Meanwhile, the Seleucid kingdom and later Rome threatened Egypt's overseas possessions, and internal revolts, especially in the Egyptian countryside, strained royal resources.
+
+The end came through the Roman civil wars. Cleopatra VII allied first with Julius Caesar and then with Mark Antony, seeking to preserve Egyptian independence by attaching it to a Roman patron. When Antony and Cleopatra were defeated by Octavian at the Battle of Actium in 31 BCE, and Alexandria fell the following year, Egypt was annexed as a Roman province. Unlike other Hellenistic kingdoms, it was not absorbed into the regular senatorial system but kept under direct imperial control, reflecting its exceptional wealth and strategic importance as a source of grain.
+
+## Evidence, Debate and Legacy
+
+Knowledge of the Ptolemies comes from an unusually rich combination of sources. Greek and Roman literary accounts — some hostile, especially toward Cleopatra — provide narrative history. Inscriptions, coins and sculpture document royal ideology and administration. Above all, the dry climate of Egypt has preserved tens of thousands of papyri: contracts, tax records, petitions, letters and legal documents that reveal the workings of the state and the lives of ordinary people in remarkable detail. The Rosetta Stone, a decree issued by a Ptolemaic priestly synod, provided the key to deciphering Egyptian hieroglyphs.
+
+Scholars continue to debate how "Greek" or "Egyptian" the Ptolemaic state really was. Older interpretations emphasised a colonial ruling class exploiting a subject population; more recent work stresses negotiation, accommodation and the genuine integration of elites. The degree of economic centralisation, the extent of Egyptian resentment, and the true character of figures such as Cleopatra VII remain matters of interpretation rather than settled fact. What is clear is the dynasty's lasting influence: it shaped Alexandria's intellectual reputation, left a deep mark on the religious and administrative history of the eastern Mediterranean, and stands as a defining example of how a small conquering elite can rule a vast and ancient civilisation for nearly three centuries.

@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>taxonomy</title>
+<script src="https://cdn.jsdelivr.net/npm/marked@15/marked.min.js"></script>
+<style>
+  body { max-width: 46rem; margin: 3rem auto; padding: 0 1.25rem; color: #222;
+         font: 16px/1.6 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  ul { list-style: none; padding-left: 1.2rem; }
+  #tree { padding: 0; }
+  .toggle { cursor: pointer; color: #888; display: inline-block; width: 1em; }
+  a { color: #0645ad; text-decoration: none; }
+  dialog { max-width: 46rem; width: 100%; border: 0; border-radius: 8px; padding: 0; }
+  dialog::backdrop { background: rgba(0, 0, 0, .4); }
+  #article { padding: 1rem 2rem 2rem; }
+</style>
+<h1>taxonomy</h1>
+<ul id="tree"></ul>
+<dialog id="modal"><div id="article"></div></dialog>
+<script>
+const api = (what, path) => fetch(`/api/${what}?path=${encodeURIComponent(path)}`);
+
+async function expand(ul, path) {
+  ul.textContent = '…';
+  const res = await api('children', path);
+  ul.textContent = res.ok ? '' : 'could not load';
+  if (res.ok) for (const child of await res.json()) ul.append(node(child));
+}
+
+function node(path) {
+  const li = document.createElement('li');
+  li.innerHTML = '<span class="toggle">▸</span><a href="#"></a><ul hidden></ul>';
+  const [toggle, link, ul] = li.children;
+  link.textContent = path.split('/').pop();
+  toggle.onclick = () => {
+    ul.hidden = !ul.hidden;
+    toggle.textContent = ul.hidden ? '▸' : '▾';
+    if (!ul.hidden && !ul.dataset.loaded) { ul.dataset.loaded = 1; expand(ul, path); }
+  };
+  link.onclick = (e) => { e.preventDefault(); show(path); };
+  return li;
+}
+
+async function show(path) {
+  article.textContent = 'loading…';
+  modal.showModal();
+  const reader = (await api('article', path)).body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  for (let r; !(r = await reader.read()).done;) {
+    text += decoder.decode(r.value, {stream: true});
+    article.innerHTML = marked.parse(text);
+  }
+}
+
+modal.onclick = (e) => { if (e.target === modal) modal.close(); };
+expand(document.getElementById('tree'), '');
+</script>
